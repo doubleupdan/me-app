@@ -18,7 +18,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
-body { background: var(--sky); color: var(--ink); font: 16px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif; -webkit-tap-highlight-color: transparent; transition: background .6s; }
+body { background: var(--sky); color: var(--ink); font: 16px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif; -webkit-tap-highlight-color: transparent; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 3px solid var(--sun); outline-offset: 2px; }
@@ -115,6 +115,7 @@ dialog h2 { font-size: 1.4rem; }
 .me .face { width: 72px; height: 72px; background: var(--sun); color: var(--on-sun); border-color: transparent; }
 .me { padding-bottom: 0; }
 .steps { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; } .steps a { color: inherit; font-weight: 650; }
+.part { display: flex; align-items: center; gap: 10px; } .part .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; } .part input:not([type=checkbox]) { width: 92px; flex: none; background: var(--sky); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; min-height: 44px; }
 input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--sun); flex: none; }
 
 .msgs { display: grid; gap: 10px; }

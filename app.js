@@ -314,39 +314,46 @@ function taskList(all) {
 
 /* ---------- Budget ---------- */
 const NO_BUDGET = { bills: [], limits: [], owed: [] };
-const budget = () => { const b = S.get('budget', NO_BUDGET), live = (l) => (l || []).filter((x) => !x.del); return { bills: live(b.bills).sort((x, y) => x.due - y.due), limits: live(b.limits), owed: live(b.owed) }; };
+const budget = () => { const b = S.get('budget', NO_BUDGET), live = (l) => (l || []).filter((x) => !x.del); return { bills: live(b.bills).sort((x, y) => (x.due || 99) - (y.due || 99)), limits: live(b.limits), owed: live(b.owed) }; };
 const monthOf = (day) => day.slice(0, 7);
+const CUR = [['USD', 'US dollars'], ['PHP', 'Pesos']];
+const rate = () => S.get('funds')?.rate || 64;
+const inUsd = (x) => usd(x.amount || 0, x.cur, rate());
 const dueDay = (bill, month) => { const last = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 0)).getUTCDate(); return `${month}-${String(Math.min(bill.due || 1, last)).padStart(2, '0')}`; };
 const until = (day) => { const n = P.daysBetween(nowT().day, day); return n < 0 ? `${-n} days late` : n === 0 ? 'due today' : n === 1 ? 'due tomorrow' : `due ${dateText(day, { month: 'short', day: 'numeric' })}`; };
 const billRow = (b) => {
-  const m = monthOf(nowT().day), paid = b.paid?.[m], at = dueDay(b, m);
-  return h('div', { cls: 'row' }, h('button', { cls: 'btn plain grow', type: 'button', style: 'text-align:left;color:inherit;padding-inline:0', onclick: () => billSheet(b) }, `${b.title}, ${money(b.amount)}`, h('span', { cls: !paid && at < nowT().day ? 'bad' : 'soft', style: 'display:block;font-weight:400' }, paid ? 'Paid this month' : until(at))),
+  const m = monthOf(nowT().day), paid = b.paid?.[m], at = b.due ? dueDay(b, m) : '';
+  return h('div', { cls: 'row' }, h('button', { cls: 'btn plain grow', type: 'button', style: 'text-align:left;color:inherit;padding-inline:0', onclick: () => billSheet(b) }, b.amount ? `${b.title}, ${money(b.amount, b.cur)}` : b.title, h('span', { cls: !paid && at && at < nowT().day ? 'bad' : 'soft', style: 'display:block;font-weight:400' }, [!b.amount ? 'No amount yet' : paid ? 'Paid this month' : at ? until(at) : 'No due day yet', b.note].filter(Boolean).join('. '))),
+    b.amount > 0 &&
     h('button', { cls: 'btn', type: 'button', onclick: () => S.update('budget', NO_BUDGET, (d) => { const x = d.bills.find((y) => y.id === b.id); x.paid = { ...x.paid, [m]: !paid }; }) }, paid ? 'Undo' : 'Paid'));
 };
 const oweLeft = (x) => Math.max(0, (x.amount || 0) - (x.paid || 0));
 const oweRow = (x) => h('button', { cls: 'item', type: 'button', onclick: () => oweSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: 'num' }, x.amount ? (oweLeft(x) ? `${money(oweLeft(x))} left` : 'Paid off') : 'Set the amount')), x.amount > 0 && meter(x.paid || 0, x.amount, 'sun'), (x.due || x.note) && h('span', { cls: 'soft' }, [oweLeft(x) > 0 && x.due && until(x.due), x.note].filter(Boolean).join('. ')));
 function payDue() {
   const day = nowT().day, soon = P.addDays(day, 3), b = budget(), m = monthOf(day);
-  return [...b.bills.filter((x) => !x.paid?.[m] && dueDay(x, m) <= soon).map(billRow), ...b.owed.filter((x) => x.due && x.due <= soon && (oweLeft(x) > 0 || !x.amount)).map(oweRow)];
+  return [...b.bills.filter((x) => x.due && x.amount && !x.paid?.[m] && dueDay(x, m) <= soon).map(billRow), ...b.owed.filter((x) => x.due && x.due <= soon && (oweLeft(x) > 0 || !x.amount)).map(oweRow)];
 }
-const billSheet = (x = {}) => listSheet('budget', x, x.title || 'Add a monthly bill', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, field('Amount a month ($)', 'amount', x.amount, { ...NUM, required: true, min: 0 }), field('Day of the month it is due', 'due', x.due, { ...NUM, required: true, min: 1, max: 31 }))], (v) => ({ title: v.title, amount: Number(v.amount), due: Number(v.due) }), 'bills');
-const limitSheet = (x = {}) => listSheet('budget', x, x.title || 'Add everyday spending', [field('What for, like groceries', 'title', x.title, { required: true }), field('Most to spend a month ($)', 'amount', x.amount, { ...NUM, required: true, min: 0 })], (v) => ({ title: v.title, amount: Number(v.amount) }), 'limits');
+const costFields = (x) => h('div', { cls: 'two' }, field('Amount a month', 'amount', x.amount, { ...NUM, required: true, min: 0 }), choose('Money', 'cur', x.cur || 'USD', CUR));
+const billSheet = (x = {}) => listSheet('budget', x, x.title || 'Add a monthly bill', [field('Name', 'title', x.title, { required: true }), costFields(x), field('Day of the month it is due, if you know it', 'due', x.due, { ...NUM, min: 1, max: 31 }), field('Note', 'note', x.note)], (v) => ({ title: v.title, amount: Number(v.amount), cur: v.cur, due: Number(v.due) || 0, note: v.note }), 'bills');
+const limitSheet = (x = {}) => listSheet('budget', x, x.title || 'Add everyday spending', [field('What for, like groceries', 'title', x.title, { required: true }), costFields(x), field('Note', 'note', x.note)], (v) => ({ title: v.title, amount: Number(v.amount), cur: v.cur, note: v.note }), 'limits');
 const oweSheet = (x = {}) => listSheet('budget', x, x.title || 'Something you owe', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, field('Total ($)', 'amount', x.amount, { ...NUM, min: 0 }), field('Paid so far ($)', 'paid', x.paid ?? 0, { ...NUM, min: 0 })), h('div', { cls: 'two' }, field('Paying now ($)', 'add', '', NUM), field('Pay by', 'due', x.due, { type: 'date' })), field('Note', 'note', x.note)],
   (v) => ({ title: v.title, amount: Number(v.amount) || 0, paid: (Number(v.paid) || 0) + (Number(v.add) || 0), due: v.due, note: v.note }), 'owed');
 function budgetView() {
   const day = nowT().day, m = monthOf(day), b = budget(), all = S.get('money:' + m, []).filter((e) => !e.del), t = P.totals(all);
-  const sum = (l, f = (x) => x.amount || 0) => l.reduce((n, x) => n + f(x), 0), bills = sum(b.bills), unpaid = sum(b.bills.filter((x) => !x.paid?.[m])), owed = sum(b.owed, oweLeft);
+  const sum = (l, f = (x) => x.amount || 0) => l.reduce((n, x) => n + f(x), 0), bills = sum(b.bills, inUsd), unpaid = sum(b.bills.filter((x) => !x.paid?.[m]), inUsd), plan = bills + sum(b.limits, inUsd), owed = sum(b.owed, oweLeft);
   /* With a bank connected, its numbers replace the ones logged by hand, so nothing counts twice. */
   const live = Boolean(bank?.on && bank.synced_at), sorted = live ? bankTx() : [], s = live && B.monthSums(sorted, m), gas = live ? s.by.gas || 0 : t.gas, spent = live ? s.spent - gas : t.spent, made = live ? s.made : t.lyft + t.other;
   const part = (title, add, rows, empty) => h('section', { cls: 'stack' }, h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, title), h('button', { cls: 'btn', type: 'button', onclick: () => add() }, 'Add')), rows.length ? h('div', { cls: 'list' }, rows) : h('p', { cls: 'soft' }, empty));
   return h('div', { cls: 'split' }, h('div', { cls: 'cols' },
-    h('section', { cls: 'now', c: 'sun' }, h('p', { cls: 'soft' }, `${dateText(day, { month: 'long' })}, after gas, spending and every bill`), h('p', { cls: 'big num' }, `${money(made - gas - spent - bills)} left`),
-      h('p', { cls: 'soft num' }, `Made ${money(made)}. Gas ${money(gas)}, spending ${money(spent)}, bills ${money(bills)}${unpaid ? ` with ${money(unpaid)} still to pay` : ''}. ${live ? 'This comes from your bank, so what you log by hand is not added.' : 'Trading is left out.'}`)),
+    h('section', { cls: 'now', c: 'sun' }, h('p', { cls: 'soft' }, `${dateText(day, { month: 'long' })}, after gas, spending and every bill`), h('p', { cls: 'big num' }, `${money(Math.round(made - gas - spent - bills))} left`),
+      h('p', { cls: 'soft num' }, `Made ${money(made)}. Gas ${money(gas)}, spending ${money(spent)}, bills ${money(Math.round(bills))}${unpaid ? ` with ${money(Math.round(unpaid))} still to pay` : ''}. ${live ? 'This comes from your bank, so what you log by hand is not added.' : 'Trading is left out.'}`)),
+    plan > 0 && h('p', { cls: 'soft num' }, `Bills and everyday spending come to about ${money(Math.round(plan))} a month, with pesos counted at ₱${rate()} to $1.`),
     live && txPart(sorted, m),
-    part('Monthly bills', billSheet, b.bills.map(billRow), 'Add rent, phone, insurance and the rest. Mii shows each one on Today when it is close.')),
+    part(bills ? `Monthly bills, ${money(Math.round(bills))}` : 'Monthly bills', billSheet, b.bills.map(billRow), 'Add rent, phone, insurance and the rest. Mii shows each one on Today when it is close.')),
   h('div', { cls: 'cols' },
     part(owed ? `What you owe, ${money(owed)}` : 'What you owe', oweSheet, b.owed.map(oweRow), 'Debts and one-time things to pay. Task notes can land here too.'),
-    part('Everyday spending', limitSheet, b.limits.map((x) => { const used = live ? s.by[x.id] || 0 : sum(all.filter((e) => e.kind === 'spent' && e.cat === x.id)); return h('button', { cls: 'item', type: 'button', onclick: () => limitSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: used > x.amount ? 'num bad' : 'num soft' }, `${money(used)} of ${money(x.amount)}`)), meter(used, x.amount, 'trade')); }), live ? 'Set a monthly limit for food, fun and so on, then sort your bank transactions into them.' : 'Set a monthly limit for food, fun and so on. Log what you spend with Log money.'),
+    part('Everyday spending', limitSheet, b.limits.map((x) => { const used = live ? s.by[x.id] || 0 : sum(all.filter((e) => e.kind === 'spent' && e.cat === x.id)); const own = x.cur === 'PHP' ? used * rate() : used; return h('button', { cls: 'item', type: 'button', onclick: () => limitSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: own > x.amount ? 'num bad' : 'num soft' }, `${money(own, x.cur)} of ${money(x.amount, x.cur)}`)), meter(own, x.amount, 'trade'), x.note && h('span', { cls: 'soft' }, x.note)); }), live ? 'Set a monthly limit for food, fun and so on, then sort your bank transactions into them.' : 'Set a monthly limit for food, fun and so on. Log what you spend with Log money.'),
+    fundPart('Saving up for'),
     bankPart()));
 }
 
@@ -450,7 +457,7 @@ const usd = (n, cur, rate) => (cur === 'PHP' ? n / rate : n);
 const OWNER = { me: 'You', claude: 'Claude', love: 'Partner', later: 'Later' };
 const STAT = { todo: 'Not started', doing: 'Working on it', done: 'Finished' };
 function goalsTab() {
-  const f = S.get('funds'), day = nowT().day, items = f.items.filter((x) => !x.del);
+  const f = S.get('funds'), day = nowT().day, items = f.items.filter((x) => !x.del && !x.later);
   const target = items.reduce((n, x) => n + usd(x.target, x.cur, f.rate), 0), saved = items.reduce((n, x) => n + usd(Math.min(x.saved, x.target || x.saved), x.cur, f.rate), 0);
   const left = Math.max(0, target - saved), days = Math.max(1, P.daysBetween(day, f.deadline));
   const projects = S.get('projects').items.filter((x) => !x.del), areas = [...new Set(projects.map((x) => x.area))];
@@ -458,9 +465,7 @@ function goalsTab() {
     h('header', {}, h('h1', {}, 'Goals')),
     h('section', { cls: 'now', c: 'sun' }, h('p', { cls: 'soft num' }, `Before ${dateText(f.deadline, { month: 'long', day: 'numeric' })}, ${days} days away`), h('p', { cls: 'big num' }, `${money(Math.round(left))} to go`), h('div', { cls: 'left' }, h('i', { w: (saved / target) * 100 })),
       h('p', { cls: 'soft num' }, `${money(Math.ceil(left / days))} put away each day gets there, on top of rent, food and gas. ${money(Math.round(saved))} saved of ${money(Math.round(target))}.`)),
-    h('section', { cls: 'stack' }, h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, 'What the money is for'), h('button', { cls: 'btn', type: 'button', onclick: () => fundSheet() }, 'Add')),
-      h('div', { cls: 'list' }, items.map((x) => h('button', { cls: 'item', type: 'button', onclick: () => fundSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: 'num soft' }, x.target ? `${money(x.saved, x.cur)} of ${money(x.target, x.cur)}` : 'Set a target')), x.target > 0 && meter(x.saved, x.target, 'sun'), x.note && h('span', { cls: 'soft' }, x.note)))),
-      h('p', { cls: 'soft num' }, `Pesos counted at ₱${f.rate} to $1.`)),
+    fundPart('What the money is for'),
     h('section', { cls: 'stack' }, h('h2', {}, 'Dates coming up'), h('div', { cls: 'list' }, S.get('milestones').items.filter((m) => !m.del && m.date >= day).sort((a, b) => a.date.localeCompare(b.date)).map((m) => h('button', { cls: 'item', type: 'button', onclick: () => dateSheet(m) }, h('span', { cls: 'top' }, h('span', {}, m.title), h('span', { cls: 'soft num' }, `${P.daysBetween(day, m.date).toLocaleString()} days`)), h('span', { cls: 'soft' }, [dateText(m.date, { month: 'long', day: 'numeric', year: 'numeric' }), m.note].filter(Boolean).join('. '))))), h('button', { cls: 'btn', type: 'button', onclick: () => dateSheet() }, 'Add a date'))),
   h('div', { cls: 'cols' },
     goals && goals.length > 0 && h('section', { cls: 'stack' }, h('h2', {}, 'Your goals in Maghbu'), h('div', { cls: 'list' }, goals.map((x) => h('div', {}, h('strong', {}, x.title), h('p', { cls: 'soft' }, x.target_metric))))),
@@ -470,8 +475,23 @@ function goalsTab() {
 }
 const listSheet = (key, x, title, body, read, list = 'items') => openSheet(title, body, x.id && h('button', { cls: 'btn', type: 'button', onclick: () => { S.update(key, {}, (d) => { d[list].find((y) => y.id === x.id).del = true; }); sheet.close(); } }, 'Remove'),
   (v) => S.update(key, {}, (d) => { const l = (d[list] ||= []), next = { ...x, ...read(v), id: x.id || uid() }, i = l.findIndex((y) => y.id === next.id); if (i < 0) l.push(next); else l[i] = next; }));
-const fundSheet = (x = {}) => listSheet('funds', x, x.title || 'Save for something', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, field('Target', 'target', x.target, NUM), choose('Money', 'cur', x.cur || 'USD', [['USD', 'US dollars'], ['PHP', 'Pesos']])), h('div', { cls: 'two' }, field('Saved so far', 'saved', x.saved ?? 0, NUM), field('Add to it now', 'add', '', NUM)), field('Note', 'note', x.note)],
-  (v) => ({ title: v.title, target: Number(v.target) || 0, cur: v.cur, saved: (Number(v.saved) || 0) + (Number(v.add) || 0), note: v.note }));
+const partsOf = (x) => (x.parts || []).filter((p) => !p.del);
+const fundRow = (x) => { const parts = partsOf(x), got = parts.filter((p) => p.got).length; return h('button', { cls: 'item', type: 'button', onclick: () => fundSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: 'num soft' }, x.target ? `${money(x.saved, x.cur)} of ${money(x.target, x.cur)}` : 'Set a target')), x.target > 0 && meter(x.saved, x.target, 'sun'), (parts.length > 0 || x.note) && h('span', { cls: 'soft' }, [parts.length > 0 && `${got} of ${parts.length} bought`, x.note].filter(Boolean).join('. '))); };
+function fundPart(title) {
+  const all = S.get('funds').items.filter((x) => !x.del), later = all.filter((x) => x.later);
+  return h('section', { cls: 'stack' }, h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, title), h('button', { cls: 'btn', type: 'button', onclick: () => fundSheet() }, 'Add')), h('div', { cls: 'list' }, all.filter((x) => !x.later).map(fundRow)),
+    later.length > 0 && [h('p', { cls: 'soft' }, 'Later, not counted before the trip'), h('div', { cls: 'list' }, later.map(fundRow))], h('p', { cls: 'soft num' }, `Pesos counted at ₱${rate()} to $1.`));
+}
+/* A savings goal can hold a shopping list. */
+function fundSheet(x = {}) {
+  const parts = partsOf(x), gone = new Set(), priced = parts.reduce((n, p) => n + (p.price || 0), 0);
+  const rows = parts.map((p) => { const row = h('div', { cls: 'part' }, h('input', { type: 'checkbox', name: 'got-' + p.id, checked: Boolean(p.got), 'aria-label': `Bought ${p.title}` }), h('span', { cls: 'grow' }, p.title), h('input', { name: 'price-' + p.id, value: p.price || '', 'aria-label': `Price of ${p.title}`, placeholder: 'Price', ...NUM, min: 0 }), h('button', { cls: 'btn plain', type: 'button', 'aria-label': `Remove ${p.title}`, onclick: () => { gone.add(p.id); row.remove(); } }, '×')); return row; });
+  listSheet('funds', x, x.title || 'Save for something', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, field('Target', 'target', x.target, NUM), choose('Money', 'cur', x.cur || 'USD', CUR)), h('div', { cls: 'two' }, field('Saved so far', 'saved', x.saved ?? 0, NUM), field('Add to it now', 'add', '', NUM)),
+    choose('When', 'when', x.later ? 'later' : 'trip', [['trip', 'Before the trip'], ['later', 'Later']]), field('Note', 'note', x.note),
+    parts.length > 0 && h('div', { cls: 'stack' }, h('p', { cls: 'soft num' }, `Check off what you have bought.${priced ? ` The prices add up to ${money(priced, x.cur)}.` : ''}`), rows), h('div', { cls: 'two' }, field('Add a thing to buy', 'newPart', ''), field('Its price, if you know it', 'newPrice', '', { ...NUM, min: 0 }))],
+  (v) => ({ title: v.title, target: Number(v.target) || 0, cur: v.cur, saved: (Number(v.saved) || 0) + (Number(v.add) || 0), later: v.when === 'later', note: v.note,
+    parts: [...(x.parts || []).map((p) => (gone.has(p.id) ? { ...p, del: true } : p.del ? p : { ...p, got: Boolean(v['got-' + p.id]), price: Number(v['price-' + p.id]) || 0 })), ...(v.newPart.trim() ? [{ id: uid(), title: v.newPart.trim(), price: Number(v.newPrice) || 0 }] : [])] }));
+}
 const dateSheet = (x = {}) => listSheet('milestones', x, x.title || 'Add a date', [field('What happens', 'title', x.title, { required: true }), field('When', 'date', x.date, { type: 'date', required: true }), field('Note', 'note', x.note)], (v) => v);
 const projectSheet = (x = {}) => listSheet('projects', x, x.title || 'Something to build', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, field('Part of', 'area', x.area, { required: true }), choose('Where it stands', 'status', x.status || 'todo', Object.entries(STAT))), choose('Who does it', 'owner', x.owner || 'me', Object.entries({ ...OWNER, love: NAME('love') })), field('Next step', 'next', x.next)], (v) => v);
 
