@@ -130,6 +130,8 @@ input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--sun); flex
 .msgs { display: grid; gap: 10px; }
 .msg { padding: 10px 14px; border-radius: 16px; background: var(--card); max-width: 88%; white-space: pre-wrap; overflow-wrap: anywhere; justify-self: start; }
 .msg.me { justify-self: end; background: var(--ink); color: var(--sky); }
+.msg .btn.plain { display: block; padding-inline: 0; }
+.day .did strong { text-decoration: none; }
 .say { display: grid; gap: 10px; }
 .say textarea { background: var(--card); min-height: 84px; resize: vertical; }
 

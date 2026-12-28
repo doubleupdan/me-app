@@ -2,6 +2,7 @@ import * as P from './plan.js';
 import * as S from './store.js';
 import * as A from './alarm.js';
 import * as B from './bank.js';
+import { didOn, readDay, record, settle, stopOpen, unsettle } from './did.js';
 import { billTimes, byDate, loanTaken, payState, tidy } from './tasks.js';
 
 /* ---------- small helpers ---------- */
@@ -123,6 +124,7 @@ function moneySheet(e = {}) {
     });
 }
 
+const kindList = () => [['self', 'Me'], ['lyft', 'Lyft'], ['trade', 'Trading'], ['code', 'Code'], ['dog', NAME('dog')], ['love', NAME('love')], ['bro', NAME('bro')], ['biz', 'Business'], ['sleep', 'Sleep']];
 function blockSheet(day, b, type) {
   const isNew = !b;
   const x = b || { id: uid(), title: '', kind: 'self', alarm: 'nag', t: P.toHM(Math.ceil((nowT().min + 1) / 15) * 15), e: P.toHM(Math.ceil((nowT().min + 1) / 15) * 15 + 30) };
@@ -155,12 +157,37 @@ function blockSheet(day, b, type) {
     field('Name', 'title', x.title, { required: true }),
     h('div', { cls: 'two' }, field('Starts', 't', raw.t, { type: 'time', required: true }), field('Ends', 'e', raw.e, { type: 'time', required: true })),
     h('div', { cls: 'two' },
-      choose('Kind', 'kind', x.kind, [['self', 'Me'], ['lyft', 'Lyft'], ['trade', 'Trading'], ['code', 'Code'], ['dog', NAME('dog')], ['love', NAME('love')], ['bro', NAME('bro')], ['biz', 'Business'], ['sleep', 'Sleep']]),
+      choose('Kind', 'kind', x.kind, kindList()),
       choose('Alarm', 'alarm', x.alarm || 'once', [['wake', 'Wake me: keeps going'], ['nag', 'Repeat until I answer'], ['once', 'Once'], ['off', 'None']])),
     field('Reminder text', 'note', x.note || x.say),
     choose('Change it for', 'scope', isNew ? 'today' : 'today', [['today', 'This day only'], ['always', `Every "${templates()[type].name}" day`]])],
   !isNew && h('button', { cls: 'btn', type: 'button', onclick: () => { save(Object.fromEntries(new FormData(form)), true); sheet.close(); } }, 'Remove'),
   (v) => { save(v); toast('Saved'); });
+}
+
+/* ---------- what he really did ---------- */
+const didTime = (x) => (x.e == null ? `since ${clock(x.s)}` : `${clock(x.s)} to ${clock(x.e)}`);
+const dropDid = (day, id) => editDay(day, (d) => { const x = d.did?.find((y) => y.id === id); if (x) x.del = true; unsettle(d, id); });
+function addDid(day, x) { const entry = { id: uid(), title: x.title, kind: x.kind, s: x.s, e: x.e }, blocks = plan(day).blocks; editDay(day, (d) => record(d, entry, blocks)); return entry; }
+/* Something still going on, from today or from before midnight. */
+function openDid() { const n = nowT(); for (const [day, min] of [[n.day, n.min], [P.addDays(n.day, -1), n.min + 1440]]) if (didOn(dayDoc(day)).some((x) => x.e == null)) return { day, min }; return null; }
+function endDid() { const o = openDid(); if (!o) return null; const blocks = plan(o.day).blocks; let x; editDay(o.day, (d) => { x = stopOpen(d, o.min, blocks); }); return x && { ...x, day: o.day }; }
+function didSheet(day, x) {
+  const n = nowT(), s = x ? x.s : Math.max(0, Math.floor(n.min / 15) * 15 - 60);
+  openSheet(x ? x.title : 'Add what you did', [field('What you did', 'title', x?.title, { required: true }), h('div', { cls: 'two' }, field('Started', 's', P.toHM(s), { type: 'time', required: true }), field('Ended, blank if still going', 'e', x ? (x.e == null ? '' : P.toHM(x.e)) : P.toHM(s + 60), { type: 'time' })), choose('Kind', 'kind', x?.kind || 'self', kindList())],
+    x && h('button', { cls: 'btn', type: 'button', onclick: () => { dropDid(day, x.id); sheet.close(); } }, 'Remove'),
+    (v) => { const from = P.toMin(v.s), to = v.e ? P.toMin(v.e) : null, next = { title: v.title, kind: v.kind, s: from, e: to == null ? null : to <= from ? to + 1440 : to };
+      if (!x) addDid(day, next); else { const blocks = plan(day).blocks; editDay(day, (d) => { const y = d.did.find((z) => z.id === x.id); unsettle(d, x.id); Object.assign(y, next); settle(d, y, blocks.map((b) => ({ ...b, st: d.status?.[b.id] || null }))); }); }
+      toast('Saved'); });
+}
+/* Reads a message for things he did. Returns the answer and how to take it back, or null when it is a message for Maghbu. */
+function noteDay(text) {
+  const n = nowT(), got = readDay(text, { min: n.min, names: settings().names }), on = (day) => (day === n.day ? 'today' : day === P.addDays(n.day, -1) ? 'yesterday' : dateText(day));
+  if (got.stop) { const x = endDid(); return x && { reply: `Got it. ${x.title}, ${didTime(x)}.`, undo: () => dropDid(x.day, x.id) }; }
+  if (!got.add.length) return null;
+  const put = got.add.map((x) => { const day = P.addDays(n.day, -x.back); return { day, ...addDid(day, x) }; });
+  const skipped = put.flatMap((x) => plan(x.day).blocks.filter((b) => b.st?.by === x.id && b.st.s === 'skip').map((b) => b.title));
+  return { reply: `Updated your day:\n${put.map((x) => `${x.title}, ${didTime(x)}${x.day === n.day ? '' : ', ' + on(x.day)}`).join('\n')}${skipped.length ? `\nMarked as skipped: ${skipped.join(', ')}` : ''}${put.some((x) => x.e == null) ? '\nTell me “I’m done” when it ends.' : ''}`, undo: () => put.forEach((x) => dropDid(x.day, x.id)) };
 }
 
 function closeOutSheet(day) {
@@ -254,10 +281,14 @@ function today() {
     cell(money(t.personal), `personal account, goal ${money(g.personal)}`, t.personal, g.personal, 'trade', 'personal'));
 
   const sleep = P.sleepBefore(p, plan(P.addDays(day, 1)));
-  const line = h('ol', { cls: 'day' }, p.blocks.map((b) => {
+  const did = didOn(doc), byDid = (b) => b.st?.by && did.find((x) => x.id === b.st.by);
+  const didRow = (x) => { const going = x.e == null && isToday; return h('li', { cls: `done did ${going ? 'is-now' : ''}`, c: x.kind }, h('time', {}, clock(x.s).replace(' ', '\u00a0')), h('span', { cls: 'tick', 'aria-hidden': 'true' }, h('span', { cls: 'dot' })), h('button', { type: 'button', onclick: () => didSheet(day, x) }, h('strong', {}, x.title), h('span', { cls: 'tag num' }, x.e == null ? 'What you did · Still going' : `What you did · ${didTime(x)} · ${span(x.e - x.s)}`))); };
+  const rows = [...p.blocks.filter((b) => !(b.st?.s === 'done' && byDid(b))).map((b) => [b.start, b]), ...did.map((x) => [x.s, x, true])].sort((a, b) => a[0] - b[0]);
+  const line = h('ol', { cls: 'day' }, rows.map(([, b, real]) => {
+    if (real) return didRow(b);
     const s = b.st && b.st.s, live = isToday && b.start <= n.min && n.min < b.end && s !== 'done' && s !== 'skip';
     const missed = !s && b.end <= min;
-    const word = { done: `Done${b.st && b.st.at != null ? ' at ' + clock(b.st.at) : ''}`, skip: 'Skipped', start: b.end <= min ? 'Started. Tap the circle if you finished' : 'In progress', snooze: 'Snoozed' }[s] || (missed ? 'No check-in' : live ? 'Now' : '');
+    const word = { done: `Done${b.st && b.st.at != null ? ' at ' + clock(b.st.at) : ''}`, skip: byDid(b) ? `Skipped, ${byDid(b).title}` : 'Skipped', start: b.end <= min ? 'Started. Tap the circle if you finished' : 'In progress', snooze: 'Snoozed' }[s] || (missed ? 'No check-in' : live ? 'Now' : '');
     const extra = [b.goal && `goal ${money(b.goal)}`, b.kind === 'sleep' && sleep && b.id === 'bed' && !f.night && `${span(sleep)} until the alarm`, b.optional && !b.ask && 'optional'].filter(Boolean).join(', ');
     return h('li', { cls: `${s === 'done' ? 'done' : s === 'skip' ? 'skip' : s === 'start' ? 'begun' : missed ? 'missed' : ''} ${live ? 'is-now' : ''}`, c: b.kind },
       h('time', {}, clock(b.start).replace(' ', ' ')), h('button', { cls: 'tick', type: 'button', disabled: day > n.day, 'aria-pressed': String(s === 'done'), 'aria-label': `${b.title}, done`, onclick: () => tickBlock(day, b) }, h('span', { cls: 'dot', 'aria-hidden': 'true' })),
@@ -275,7 +306,7 @@ function today() {
       isToday && h('div', { cls: 'row wrap' }, h('button', { cls: 'btn', type: 'button', onclick: () => bedside(true) }, 'Bedside alarm'), !dayDoc(day).checkin && n.min > 1140 && h('button', { cls: 'btn', type: 'button', onclick: () => closeOutSheet(day) }, 'Close out the day'))),
     h('section', { cls: 'stack' },
       h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, templates()[f.type]?.name || 'Your day'), h('span', { cls: 'soft num' }, sc.of ? `${sc.done} of ${sc.of} kept` : '')),
-      switches, line, h('button', { cls: 'btn', type: 'button', onclick: () => blockSheet(day, null, f.type) }, 'Add something')));
+      switches, line, h('button', { cls: 'btn', type: 'button', onclick: () => blockSheet(day, null, f.type) }, 'Add something'), day <= n.day && h('button', { cls: 'btn', type: 'button', onclick: () => didSheet(day) }, 'Add what you did')));
 }
 
 function nowCard(day, { block: b, when }, min) {
@@ -661,24 +692,26 @@ function familyTab() {
 }
 
 /* ---------- Maghbu ---------- */
-let who = 'claude', chatLog = [], thinking = false;
+let who = 'maghbu', chatLog = [], thinking = false;
 function talkTab() {
   const notes = S.get('notes', { items: [] }).items.filter((n) => !n.del);
-  const box = h('textarea', { 'aria-label': who === 'claude' ? 'Message for Claude Code' : 'Message for Maghbu', placeholder: who === 'claude' ? 'What should change in the app or the routine?' : 'Ask Maghbu, or tell it a task' });
+  const box = h('textarea', { 'aria-label': who === 'claude' ? 'Message for Claude Code' : 'Message for Maghbu', placeholder: who === 'claude' ? 'What should change in the app or the routine?' : 'Took a nap from 12:30 to 5 PM' });
   const send = async () => {
     const text = box.value.trim(); if (!text || thinking) return;
     box.value = ''; box.blur();
     if (who === 'claude') { S.update('notes', { items: [] }, (d) => d.items.push({ id: uid(), text, day: nowT().day, status: 'new' })); toast('Saved for Claude Code'); return; }
-    chatLog.push(['me', text]); thinking = true; render();
+    chatLog.push(['me', text]);
+    const noted = noteDay(text); if (noted) { chatLog.push(['bot', noted.reply, noted.undo]); render(); return; }
+    thinking = true; render();
     try { chatLog.push(['bot', await S.chat(text)]); loadTables(); } catch (e) { chatLog.push(['bot', `${e.message} Check your tasks before sending it again.`]); }
     thinking = false; render();
   };
   const tab = (id, label) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(who === id), onclick: () => { who = id; render(); } }, label);
-  const list = who === 'claude' ? notes.slice(-20).map((n) => [h('div', { cls: 'msg me' }, n.text), h('div', { cls: 'msg' }, n.reply || (n.status === 'done' ? 'Done.' : 'Waiting for Claude Code.'))]) : chatLog.map(([w, t]) => h('div', { cls: `msg ${w === 'me' ? 'me' : ''}` }, t));
-  return h('div', { cls: 'cols', style: 'max-width:640px' }, h('h1', {}, 'Maghbu'), h('div', { cls: 'row wrap' }, tab('claude', 'Change the app'), tab('maghbu', 'Talk to Maghbu')),
-    h('p', { cls: 'soft' }, who === 'claude' ? 'Notes wait here until you tell Claude Code “check my app notes”. Answers show up under each one.' : 'Same Maghbu as Telegram and Apex OS. It knows your tasks, goals and calendar.'),
+  const list = who === 'claude' ? notes.slice(-20).map((n) => [h('div', { cls: 'msg me' }, n.text), h('div', { cls: 'msg' }, n.reply || (n.status === 'done' ? 'Done.' : 'Waiting for Claude Code.'))]) : chatLog.map((m) => h('div', { cls: `msg ${m[0] === 'me' ? 'me' : ''}` }, m[1], m[2] && h('button', { cls: 'btn plain', type: 'button', onclick: () => { m[2](); m[1] = 'Taken back. Your day is how it was.'; m[2] = null; render(); } }, 'Undo')));
+  return h('div', { cls: 'cols', style: 'max-width:640px' }, h('h1', {}, 'Maghbu'), h('div', { cls: 'row wrap' }, tab('maghbu', 'Talk to Maghbu'), tab('claude', 'Change the app')),
+    h('p', { cls: 'soft' }, who === 'claude' ? 'Notes wait here until you tell Claude Code “check my app notes”. Answers show up under each one.' : 'Say what you did and when, any time of day, and your schedule updates to match. “I’m driving now” starts something and “I’m done” ends it. You can ask Maghbu anything else too.'),
     h('div', { cls: 'msgs' }, list, thinking && h('div', { cls: 'msg soft' }, 'Thinking…')),
-    who === 'maghbu' && !S.state.session ? h('p', { cls: 'soft' }, 'Sign in to talk to Maghbu.') : h('div', { cls: 'say' }, box, h('button', { cls: 'btn main', type: 'button', onclick: send, disabled: thinking }, who === 'claude' ? 'Save note' : 'Send')));
+    h('div', { cls: 'say' }, box, h('button', { cls: 'btn main', type: 'button', onclick: send, disabled: thinking }, who === 'claude' ? 'Save note' : 'Send')));
 }
 
 /* ---------- alarms while the app is open ---------- */
