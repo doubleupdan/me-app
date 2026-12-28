@@ -331,7 +331,9 @@ async function finishTask(id) {
   tasks = tasks?.filter((x) => x.id !== id); render(); return true;
 }
 const notesFor = (id) => (taskDoc().items.find((x) => x.id === id)?.notes || []);
-const OWE_KIND = [['card', 'Credit card'], ['loan', 'Loan'], ['other', 'Something else']];
+const OWE_KIND = [['card', 'Credit card'], ['loan', 'Loan'], ['collection', 'In collections'], ['closed', 'Old closed account'], ['other', 'Something else']];
+/* Old debts count in what he owes, but not in what has to be ready before the flight. */
+const oldDebt = (x) => x.kind === 'collection' || x.kind === 'closed';
 function taskNote(t) {
   const has = budget().owed.find((x) => x.task === t.id || x.title === t.title), found = t.title.match(/\$([\d,]+(?:\.\d+)?)/)?.[1].replace(/,/g, '');
   const owe = h('input', { type: 'checkbox', name: 'owe' }), more = h('div', { cls: 'stack', hidden: true }, h('div', { cls: 'two' }, field('How much', 'amount', has?.amount || found || '', { ...NUM, min: 0 }), choose('Money', 'cur', has?.cur || 'USD', CUR)), h('div', { cls: 'two' }, choose('What it is', 'kind', has?.kind || (/card|visa|mastercard/i.test(t.title) ? 'card' : 'other'), OWE_KIND), field('Pay by', 'due', has?.due || '', { type: 'date' })));
@@ -398,7 +400,7 @@ const oweRow = (x) => {
 /* Everything to save before the flight. */
 function trip() {
   const f = S.get('funds'), items = f.items.filter((x) => !x.del && !x.later), target = items.reduce((n, x) => n + usd(x.target, x.cur, f.rate), 0), saved = items.reduce((n, x) => n + usd(Math.min(x.saved, x.target || x.saved), x.cur, f.rate), 0);
-  return { f, target, saved, left: Math.max(0, target - saved), days: Math.max(1, P.daysBetween(nowT().day, f.deadline)), owed: budget().owed.reduce((n, x) => n + oweUsd(x), 0) };
+  return { f, target, saved, left: Math.max(0, target - saved), days: Math.max(1, P.daysBetween(nowT().day, f.deadline)), owed: budget().owed.filter((x) => !oldDebt(x)).reduce((n, x) => n + oweUsd(x), 0) };
 }
 function payDue() {
   const day = nowT().day, soon = P.addDays(day, 3), b = budget(), m = monthOf(day);
@@ -423,10 +425,10 @@ const sum = (l, f = (x) => x.amount || 0) => l.reduce((n, x) => n + f(x), 0);
 /* ---------- Debt ---------- */
 function debtView() {
   const b = budget(), owed = sum(b.owed, oweUsd), paid = sum(b.owed, (x) => usd(Math.min(x.paid || 0, x.amount || 0), x.cur, rate())), go = trip(), loans = sum(b.owed, (x) => (oweLeft(x) ? usd(Math.min(x.monthly || 0, oweLeft(x)), x.cur, rate()) : 0)), blank = b.owed.filter((x) => !x.amount).length;
-  const groups = [['card', 'Credit cards'], ['loan', 'Loans'], ['other', 'Everything else']].map(([k, name]) => [k, name, b.owed.filter((x) => (x.kind || 'other') === k)]).filter(([, , l]) => l.length);
+  const groups = [['card', 'Credit cards'], ['loan', 'Loans'], ['other', 'Everything else'], ['collection', 'Collections'], ['closed', 'Old closed accounts']].map(([k, name]) => [k, name, b.owed.filter((x) => (x.kind || 'other') === k)]).filter(([, , l]) => l.length);
   return h('div', { cls: 'split' }, h('section', { cls: 'now', c: 'sun' }, h('p', { cls: 'soft' }, 'What you owe right now'), h('p', { cls: 'big num' }, money(Math.round(owed))), h('div', { cls: 'left' }, h('i', { w: owed + paid ? (paid / (owed + paid)) * 100 : 0 })),
     h('p', { cls: 'soft num' }, `${money(Math.round(paid))} paid off so far.${loans ? ` Loan payments take ${money(Math.round(loans))} a month.` : ''}${blank ? ` ${blank} still ${blank > 1 ? 'need' : 'needs'} an amount.` : ''}`),
-    h('p', { cls: 'soft num' }, `With the ${money(Math.round(go.left))} to save before ${dateText(go.f.deadline, { month: 'long', day: 'numeric' })}, both come to ${money(Math.round(owed + go.left))}.`)),
+    h('p', { cls: 'soft num' }, `With the ${money(Math.round(go.left))} to save before ${dateText(go.f.deadline, { month: 'long', day: 'numeric' })}, ${owed - go.owed >= 1 ? `and the ${money(Math.round(go.owed))} to pay by then, it comes` : 'both come'} to ${money(Math.round(go.owed + go.left))}.${owed - go.owed >= 1 ? ` The other ${money(Math.round(owed - go.owed))} is collections and old accounts, with no date set.` : ''}`)),
   h('div', { cls: 'cols' }, h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, 'What you owe'), h('button', { cls: 'btn', type: 'button', onclick: () => oweSheet() }, 'Add')),
     groups.length ? groups.map(([k, name, l]) => fold('owe-' + k, `${name}, ${money(Math.round(sum(l, oweUsd)))}`, h('div', { cls: 'list' }, l.map(oweRow)))) : h('p', { cls: 'soft' }, 'Debts and one-time things to pay. Task notes can land here too.')));
 }
