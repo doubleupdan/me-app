@@ -480,16 +480,16 @@ const fundRow = (x) => { const parts = partsOf(x), got = parts.filter((p) => p.g
 function fundPart(title) {
   const all = S.get('funds').items.filter((x) => !x.del), later = all.filter((x) => x.later);
   return h('section', { cls: 'stack' }, h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, title), h('button', { cls: 'btn', type: 'button', onclick: () => fundSheet() }, 'Add')), h('div', { cls: 'list' }, all.filter((x) => !x.later).map(fundRow)),
-    later.length > 0 && [h('p', { cls: 'soft' }, 'Later, not counted before the trip'), h('div', { cls: 'list' }, later.map(fundRow))], h('p', { cls: 'soft num' }, `Pesos counted at ₱${rate()} to $1.`));
+    [['ph', 'Later, for the Philippines'], ['us', 'Later, camping in America']].map(([k, name]) => [k, name, later.filter((x) => (x.place || 'ph') === k)]).filter(([, , l]) => l.length).map(([, name, l]) => [h('p', { cls: 'soft' }, `${name}. Not counted before the trip`), h('div', { cls: 'list' }, l.map(fundRow))]), h('p', { cls: 'soft num' }, `Pesos counted at ₱${rate()} to $1.`));
 }
 /* A savings goal can hold a shopping list. */
 function fundSheet(x = {}) {
   const parts = partsOf(x), gone = new Set(), priced = parts.reduce((n, p) => n + (p.price || 0), 0);
   const rows = parts.map((p) => { const row = h('div', { cls: 'part' }, h('input', { type: 'checkbox', name: 'got-' + p.id, checked: Boolean(p.got), 'aria-label': `Bought ${p.title}` }), h('span', { cls: 'grow' }, p.title), h('input', { name: 'price-' + p.id, value: p.price || '', 'aria-label': `Price of ${p.title}`, placeholder: 'Price', ...NUM, min: 0 }), h('button', { cls: 'btn plain', type: 'button', 'aria-label': `Remove ${p.title}`, onclick: () => { gone.add(p.id); row.remove(); } }, '×')); return row; });
   listSheet('funds', x, x.title || 'Save for something', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, field('Target', 'target', x.target, NUM), choose('Money', 'cur', x.cur || 'USD', CUR)), h('div', { cls: 'two' }, field('Saved so far', 'saved', x.saved ?? 0, NUM), field('Add to it now', 'add', '', NUM)),
-    choose('When', 'when', x.later ? 'later' : 'trip', [['trip', 'Before the trip'], ['later', 'Later']]), field('Note', 'note', x.note),
+    choose('When', 'when', x.later ? x.place || 'ph' : 'trip', [['trip', 'Before the trip'], ['ph', 'Later, for the Philippines'], ['us', 'Later, camping in America']]), field('Note', 'note', x.note),
     parts.length > 0 && h('div', { cls: 'stack' }, h('p', { cls: 'soft num' }, `Check off what you have bought.${priced ? ` The prices add up to ${money(priced, x.cur)}.` : ''}`), rows), h('div', { cls: 'two' }, field('Add a thing to buy', 'newPart', ''), field('Its price, if you know it', 'newPrice', '', { ...NUM, min: 0 }))],
-  (v) => ({ title: v.title, target: Number(v.target) || 0, cur: v.cur, saved: (Number(v.saved) || 0) + (Number(v.add) || 0), later: v.when === 'later', note: v.note,
+  (v) => ({ title: v.title, target: Number(v.target) || 0, cur: v.cur, saved: (Number(v.saved) || 0) + (Number(v.add) || 0), later: v.when !== 'trip', place: v.when === 'us' ? 'us' : 'ph', note: v.note,
     parts: [...(x.parts || []).map((p) => (gone.has(p.id) ? { ...p, del: true } : p.del ? p : { ...p, got: Boolean(v['got-' + p.id]), price: Number(v['price-' + p.id]) || 0 })), ...(v.newPart.trim() ? [{ id: uid(), title: v.newPart.trim(), price: Number(v.newPrice) || 0 }] : [])] }));
 }
 const dateSheet = (x = {}) => listSheet('milestones', x, x.title || 'Add a date', [field('What happens', 'title', x.title, { required: true }), field('When', 'date', x.date, { type: 'date', required: true }), field('Note', 'note', x.note)], (v) => v);
