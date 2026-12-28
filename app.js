@@ -2,7 +2,7 @@ import * as P from './plan.js';
 import * as S from './store.js';
 import * as A from './alarm.js';
 import * as B from './bank.js';
-import { tidy } from './tasks.js';
+import { byDate, tidy } from './tasks.js';
 
 /* ---------- small helpers ---------- */
 const $ = (id) => document.getElementById(id);
@@ -76,7 +76,7 @@ let folds = {};
 try { folds = JSON.parse(localStorage.getItem('mii-folds')) || {}; } catch { /* start with everything as it comes */ }
 function fold(id, title, body, { extra, shut = false, small = false } = {}) {
   const open = folds[id] ?? !shut, key = 'fold-' + id.replace(/\W+/g, '-');
-  return h('section', { cls: 'stack' }, h('div', { cls: 'row' }, h(small ? 'h3' : 'h2', { cls: 'grow' }, h('button', { cls: 'fold', id: key, type: 'button', 'aria-expanded': String(open), onclick: () => { folds = { ...folds, [id]: !open }; localStorage.setItem('mii-folds', JSON.stringify(folds)); render(); $(key)?.focus(); } }, h('span', { cls: 'chev', 'aria-hidden': 'true' }), h('span', {}, title))), extra), open && body);
+  return h('section', { cls: 'stack' }, h('div', { cls: 'row' }, h(small ? 'h3' : 'h2', { cls: small === 'year' ? 'grow year' : 'grow' }, h('button', { cls: 'fold', id: key, type: 'button', 'aria-expanded': String(open), onclick: () => { folds = { ...folds, [id]: !open }; localStorage.setItem('mii-folds', JSON.stringify(folds)); render(); $(key)?.focus(); } }, h('span', { cls: 'chev', 'aria-hidden': 'true' }), h('span', {}, title))), extra), open && body);
 }
 
 /* ---------- sheets ---------- */
@@ -539,7 +539,6 @@ const OWNER = { me: 'You', claude: 'Claude', love: 'Partner', later: 'Later' };
 const STAT = { todo: 'Not started', doing: 'Working on it', done: 'Finished' };
 function goalsTab() {
   const { f, target, saved, left, days, owed } = trip();
-  const projects = S.get('projects').items.filter((x) => !x.del), areas = [...new Set(projects.map((x) => x.area))];
   return h('div', { cls: 'split' }, h('div', { cls: 'cols' },
     h('header', {}, h('h1', {}, 'Goals')),
     h('section', { cls: 'now', c: 'sun' }, h('p', { cls: 'soft num' }, `Before ${dateText(f.deadline, { month: 'long', day: 'numeric' })}, ${days} days away`), h('p', { cls: 'big num' }, `${money(Math.round(left))} to go`), h('div', { cls: 'left' }, h('i', { w: (saved / target) * 100 })),
@@ -548,7 +547,7 @@ function goalsTab() {
     fundPart('What the money is for')),
   h('div', { cls: 'cols' },
     goals && goals.length > 0 && fold('goals27', `${goals.map((x) => x.period_end.slice(0, 4)).sort().pop()} goals`, h('div', { cls: 'list' }, goals.map((x) => h('div', {}, h('strong', {}, x.title), h('p', { cls: 'soft' }, x.target_metric))))),
-    fold('building', 'What we’re working on', areas.map((a) => [a, projects.filter((x) => x.area === a)]).map(([a, l]) => fold('area-' + a, `${a}, ${l.filter((x) => x.status !== 'done').length}`, h('div', { cls: 'list' }, l.map((x) => h('button', { cls: 'item', type: 'button', onclick: () => projectSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: x.status === 'done' ? 'good' : 'soft' }, STAT[x.status])), h('span', { cls: 'soft' }, [x.owner === 'love' ? NAME('love') : OWNER[x.owner], x.next].filter(Boolean).join('. '))))), { small: true, shut: true })), { extra: h('button', { cls: 'btn', type: 'button', onclick: () => projectSheet() }, 'Add') }),
+    workingOn(),
     taskList(true)));
 }
 const listSheet = (key, x, title, body, read, list = 'items') => openSheet(title, body, x.id && h('button', { cls: 'btn', type: 'button', onclick: () => { S.update(key, {}, (d) => { d[list].find((y) => y.id === x.id).del = true; }); sheet.close(); } }, 'Remove'),
@@ -577,7 +576,28 @@ function fundSheet(x = {}) {
     parts: [...(x.parts || []).map((p) => (gone.has(p.id) ? { ...p, del: true } : p.del ? p : { ...p, got: Boolean(v['got-' + p.id]), price: Number(v['price-' + p.id]) || 0 })), ...(v.newPart.trim() ? [{ id: uid(), title: v.newPart.trim(), price: Number(v.newPrice) || 0 }] : [])] }));
 }
 const dateSheet = (x = {}) => listSheet('milestones', x, x.title || 'Add a date', [field('What happens', 'title', x.title, { required: true }), field('When', 'date', x.date, { type: 'date', required: true }), field('Note', 'note', x.note)], (v) => v);
-const projectSheet = (x = {}) => listSheet('projects', x, x.title || 'Something to build', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, field('Part of', 'area', x.area, { required: true }), choose('Where it stands', 'status', x.status || 'todo', Object.entries(STAT))), choose('Who does it', 'owner', x.owner || 'me', Object.entries({ ...OWNER, love: NAME('love') })), field('Next step', 'next', x.next)], (v) => v);
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const projectSheet = (x = {}) => {
+  const [y = '', m = '', d = ''] = (x.by || '').split('-'), first = +nowT().day.slice(0, 4), years = [...new Set([...Array.from({ length: 11 }, (_, i) => String(first + i)), y])].filter(Boolean).sort();
+  return listSheet('projects', x, x.title || 'Something to work on', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, field('Part of', 'area', x.area, { required: true }), choose('Where it stands', 'status', x.status || 'todo', Object.entries(STAT))),
+    h('div', { cls: 'three' }, choose('Done by, year', 'y', y, [['', 'No date'], ...years.map((v) => [v, v])]), choose('Month', 'm', m, [['', 'Any time'], ...MONTHS.map((n, i) => [String(i + 1).padStart(2, '0'), n])]), field('Day', 'd', d ? +d : '', { ...NUM, step: 1, min: 1, max: 31, placeholder: 'Any' })),
+    x.guess && h('p', { cls: 'soft' }, 'This date is a guess. Saving keeps it as yours.'),
+    choose('Who does it', 'owner', x.owner || 'me', Object.entries({ ...OWNER, love: NAME('love') })), field('Next step', 'next', x.next)],
+  ({ y: yy, m: mm, d: dd, ...v }) => ({ ...v, guess: false, by: !yy ? '' : !mm ? yy : !Number(dd) ? `${yy}-${mm}` : `${yy}-${mm}-${String(Math.min(Number(dd), new Date(Date.UTC(+yy, +mm, 0)).getUTCDate())).padStart(2, '0')}` }));
+};
+/* What he is working on, in date order: this month first, then the months and years ahead. */
+function workingOn() {
+  const day = nowT().day, now = day.slice(0, 7), next = P.addDays(now + '-28', 7).slice(0, 7), all = S.get('projects').items.filter((x) => !x.del), g = byDate(all, day);
+  const name = (k) => (k.length === 4 ? `Any time in ${k}` : MONTHS[+k.slice(5) - 1] + (k === now ? ', this month' : ''));
+  const was = (by) => (by.length === 10 ? dateText(by, { month: 'short', day: 'numeric' }) : by.length === 7 ? MONTHS[+by.slice(5) - 1] : by);
+  const row = (x) => h('button', { cls: 'item', type: 'button', onclick: () => projectSheet(all.find((y) => y.id === x.id)) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: x.status === 'done' ? 'good' : 'soft' }, STAT[x.status])),
+    h('span', { cls: 'soft' }, [x.late ? h('span', { cls: 'bad' }, `Was set for ${was(x.by)}. `) : x.by?.length === 10 && `By ${was(x.by)}. `, [x.area, x.owner === 'love' ? NAME('love') : OWNER[x.owner], x.next, x.guess && 'Date is a guess'].filter(Boolean).join('. ')]));
+  const list = (l) => h('div', { cls: 'list' }, l.map(row));
+  return fold('building', 'What we’re working on', [
+    g.years.map(({ year, months }) => fold('work-' + year, year, months.length === 1 && months[0].key === year ? list(months[0].items) : months.map(({ key, items }) => fold('work-in-' + key, `${name(key)}, ${items.length}`, list(items), { small: true, shut: key !== now && key !== next })), { small: 'year' })),
+    g.none.length > 0 && fold('work-none', `No date yet, ${g.none.length}`, list(g.none), { small: true }), g.done.length > 0 && fold('work-done', `Finished, ${g.done.length}`, list(g.done), { small: true, shut: true }),
+    all.some((x) => x.guess && x.status !== 'done') && h('p', { cls: 'soft' }, 'Some dates are guesses. Tap one to set your own.')], { extra: h('button', { cls: 'btn', type: 'button', onclick: () => projectSheet() }, 'Add') });
+}
 
 /* ---------- Family ---------- */
 function careDue(pid) {

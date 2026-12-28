@@ -24,3 +24,20 @@ export function tidy(tasks, day, keep = new Set()) {
   }
   return { left: left.sort((a, b) => b.due_date.localeCompare(a.due_date)), clear };
 }
+/* Projects in date order: years, then months. `by` is 2027, 2027-03 or 2027-03-28, or empty.
+   Anything unfinished whose time has passed moves up into this month. */
+export function byDate(items, day) {
+  const now = day.slice(0, 7), years = new Map(), none = [], done = [];
+  for (const x of items) {
+    const by = x.by || '';
+    if (x.status === 'done') { done.push(x); continue; }
+    if (!by) { none.push(x); continue; }
+    const late = by < day.slice(0, by.length), key = late ? now : by.slice(0, 7), y = key.slice(0, 4);
+    if (!years.has(y)) years.set(y, new Map());
+    const months = years.get(y); if (!months.has(key)) months.set(key, []);
+    months.get(key).push({ ...x, late });
+  }
+  /* A whole year sorts after its months; a whole month after its days. */
+  const order = (a, b) => (a + '~' < b + '~' ? -1 : a === b ? 0 : 1);
+  return { none, done, years: [...years].sort(([a], [b]) => order(a, b)).map(([year, m]) => ({ year, months: [...m].sort(([a], [b]) => order(a, b)).map(([key, l]) => ({ key, items: l.sort((a, b) => (b.late - a.late) || order(a.by, b.by)) })) })) };
+}
