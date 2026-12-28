@@ -42,14 +42,19 @@ function check(day, id, s, extra = {}) {
   editDay(day, (d) => { d.status = { ...d.status, [id]: { s, at: nowT().min, ...extra } }; });
   A.hush(); $('alarm').hidden = true;
 }
+const answer = (day, b) => { A.hush(); $('alarm').hidden = true; if (b.ask === 'week') weekSheet(day); else pickupSheet(day); };
 function finish(day, b) {
+  if (b.ask) { answer(day, b); return; }
   check(day, b.id, 'done');
   if (b.care) logCare(b.care);
   if (b.log) moneySheet({ kind: b.log, day, hours: b.log === 'lyft' ? Math.round((b.end - b.start) / 30) / 2 : '' });
   else if (b.id === 'checkin') closeOutSheet(day);
   else toast(`${b.title}: done`);
 }
-const logCare = (item) => { S.update('care', { items: [], log: [] }, (c) => c.log.push({ id: uid(), item, day: nowT().day })); toast('Logged for today'); };
+/* A care list belongs to the dog or to one person. */
+const care = (pid) => { const p = pid && S.get('people', { items: [] }).items.find((x) => x.id === pid); return pid ? { items: p?.care || [], log: p?.log || [] } : S.get('care', { items: [], log: [] }); };
+const editCare = (pid, fn) => (pid ? S.update('people', { items: [] }, (d) => { const p = d.items.find((x) => x.id === pid); p.care ||= []; p.log ||= []; fn({ items: p.care, log: p.log }); }) : S.update('care', { items: [], log: [] }, fn));
+const logCare = (item, pid) => { editCare(pid, (c) => c.log.push({ id: uid(), item, day: nowT().day })); toast('Logged for today'); };
 
 /* ---------- sheets ---------- */
 const sheet = $('sheet');
@@ -65,7 +70,7 @@ const field = (label, name, value, props = {}, tag = 'input') => h('label', { cl
 const choose = (label, name, value, options) => { const f = h('label', { cls: 'field' }, label, h('select', { name }, options.map(([v, t]) => h('option', { value: v }, t)))); f.querySelector('select').value = value; return f; };
 const NUM = { type: 'number', step: 'any', inputmode: 'decimal' };
 
-const KINDS = [['lyft', 'Lyft'], ['gas', 'Gas'], ['compound', 'Compound account'], ['personal', 'Personal trading account'], ['other', 'Other income']];
+const KINDS = [['lyft', 'Lyft'], ['gas', 'Gas'], ['compound', 'Compound account'], ['personal', 'Personal trading account'], ['other', 'Other income'], ['spent', 'Spent']];
 function moneySheet(e = {}) {
   const day = e.day || nowT().day;
   const box = h('div', { cls: 'stack' });
@@ -78,6 +83,7 @@ function moneySheet(e = {}) {
       compound: () => [h('div', { cls: 'two' }, field('Points or pips, minus if you lost', 'points', e.points, { ...NUM, required: true }), choose('On', 'unit', e.unit || 'gold', [['gold', 'Gold, 0.01 lots'], ['forex', 'Forex, 0.1 lots']])), field('Result in dollars', 'amount', e.amount, NUM)],
       personal: () => [field('Result in dollars, minus if you lost', 'amount', e.amount, { ...NUM, required: true })],
       other: () => [field('Amount ($)', 'amount', e.amount, { ...NUM, required: true })],
+      spent: () => [h('div', { cls: 'two' }, field('Amount ($)', 'amount', e.amount, { ...NUM, required: true, min: 0 }), choose('On', 'cat', e.cat || '', [...budget().limits.map((x) => [x.id, x.title]), ['', 'Something else']]))],
     }[k]());
   };
   kind.addEventListener('change', draw); draw();
@@ -87,6 +93,7 @@ function moneySheet(e = {}) {
       const row = { id: e.id || uid(), day: v.day, kind: v.kind, note: v.note || '' };
       for (const k of ['amount', 'hours', 'price', 'miles', 'points']) if (v[k] !== undefined && v[k] !== '') row[k] = Number(v[k]);
       if (v.unit) row.unit = v.unit;
+      if (v.cat) row.cat = v.cat;
       if (e.id && v.day.slice(0, 7) !== day.slice(0, 7)) { S.update('money:' + day.slice(0, 7), [], (l) => { l.find((x) => x.id === e.id).del = true; }); row.id = uid(); }
       S.update('money:' + v.day.slice(0, 7), [], (l) => { const i = l.findIndex((x) => x.id === row.id); if (i < 0) l.push(row); else l[i] = row; });
       toast('Saved');
@@ -113,7 +120,7 @@ function blockSheet(day, b, type) {
       change(d.blocks);
     });
     if (x.id === 'pickup' && !del && v.t !== raw.t) {
-      const at = P.toHM(P.toMin(v.t) + (settings().driveMins || 0));
+      const at = P.toHM(P.toMin(v.t) + plan(day).drive);
       if (v.scope === 'always') S.update('settings', {}, (s) => { s.pickup = at; }); else editDay(day, (d) => { d.pickup = at; });
     }
   };
@@ -141,13 +148,40 @@ function closeOutSheet(day) {
   (v) => { editDay(day, (d) => { d.checkin = { energy: Number(v.energy), win: v.win, miss: v.miss }; d.status = { ...d.status, checkin: { s: 'done', at: nowT().min } }; }); toast('Day closed. Good night.'); });
 }
 
+function dayChips(days) {
+  const picks = new Set(days);
+  return [picks, h('div', { cls: 'row wrap' }, DAYS.map((d, i) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(picks.has(i)), onclick: (e) => { picks.has(i) ? picks.delete(i) : picks.add(i); e.target.setAttribute('aria-pressed', String(picks.has(i))); } }, d)))];
+}
+const weekDays = (day) => settings().broWeeks?.[P.weekOf(day)] || settings().broDays;
+function weekSheet(day) {
+  const wk = P.weekOf(day), short = { month: 'short', day: 'numeric' };
+  const [picks, chips] = dayChips(weekDays(day));
+  openSheet(`Days ${NAME('bro')} works this week`, [h('p', { cls: 'soft' }, `${dateText(wk, short)} to ${dateText(P.addDays(wk, 6), short)}. Tap the days he works.`), chips], null, () => {
+    S.update('settings', {}, (s) => { s.broWeeks = { ...s.broWeeks, [wk]: [...picks].sort() }; });
+    for (let i = 0, d = wk; i < 7; i++, d = P.addDays(wk, i)) if (d >= nowT().day && typeof dayDoc(d).bro === 'boolean') editDay(d, (x) => { x.bro = picks.has(P.weekday(d)); });
+    toast('Week saved');
+  });
+}
+function pickupSheet(day) {
+  const p = plan(day), line = h('p', { cls: 'soft num', role: 'status' });
+  const time = field('Pick him up at', 'pickup', p.pickup, { type: 'time', required: true }), drive = field('Drive there, minutes', 'drive', p.drive, { ...NUM, min: 0, max: 180, required: true });
+  const [ti, di] = [time, drive].map((x) => x.querySelector('input'));
+  const draw = () => {
+    if (ti.value) { const at = P.toMin(ti.value), d = Number(di.value) || 0; line.textContent = `Leave at ${clock(at - d)}, back home around ${clock(at + d)}.`; }
+    box.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-pressed', String(c.value === (c.name === 't' ? ti.value : di.value))));
+  };
+  const chip = (name, value, label, el) => h('button', { cls: 'chip', type: 'button', name, value, onclick: () => { el.value = value; draw(); } }, label);
+  const box = h('div', { cls: 'stack' }, h('div', { cls: 'row wrap' }, ['20:30', '20:45', '21:00', '21:15', '21:30', '22:00'].map((t) => chip('t', t, clock(P.toMin(t)).replace(' PM', ''), ti))), time,
+    h('div', { cls: 'row wrap' }, [10, 15, 20, 30, 45].map((m) => chip('d', String(m), `${m} min`, di))), drive, line);
+  box.addEventListener('input', draw); draw();
+  openSheet(`Getting ${NAME('bro')} ${day === nowT().day ? 'tonight' : dateText(day, { weekday: 'long' })}`, box, null, (v) => { editDay(day, (d) => { d.pickup = v.pickup; d.drive = Number(v.drive) || 0; }); toast(`Leave at ${clock(P.toMin(v.pickup) - (Number(v.drive) || 0))}`); });
+}
 function setupSheet(first) {
   const s = settings();
-  const picks = new Set(s.broDays);
-  const chips = h('div', { cls: 'row wrap' }, DAYS.map((d, i) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(picks.has(i)), onclick: (e) => { picks.has(i) ? picks.delete(i) : picks.add(i); e.target.setAttribute('aria-pressed', String(picks.has(i))); } }, d)));
+  const [picks, chips] = dayChips(s.broDays);
   openSheet(first ? 'Two quick things' : 'Settings', [
-    h('div', { cls: 'field' }, `Days ${NAME('bro')} usually works`, chips),
-    h('div', { cls: 'two' }, field('Usual pickup time', 'pickup', s.pickup, { type: 'time' }), field('Drive to his work, minutes', 'driveMins', s.driveMins, NUM)),
+    h('div', { cls: 'field' }, `Days ${NAME('bro')} usually works`, chips, h('span', {}, 'Just a starting point. Mii asks for the real days every Sunday, and the pickup time each night he works.')),
+    h('div', { cls: 'two' }, field('Usual pickup time', 'pickup', s.pickup, { type: 'time' }), field('Usual drive to him, minutes', 'driveMins', s.driveMins, NUM)),
     !first && [
       h('div', { cls: 'two' }, field('Lyft goal a day ($)', 'lyftDay', s.targets.lyftDay, NUM), field('Lyft per hour ($)', 'lyftRate', s.targets.lyftRate, NUM)),
       h('div', { cls: 'two' }, field('Points or pips a day', 'points', s.targets.points, NUM), field('Personal account a day ($)', 'personal', s.targets.personal, NUM)),
@@ -183,13 +217,16 @@ function today() {
       !isToday && h('button', { cls: 'btn plain', type: 'button', onclick: () => { dayShown = null; render(); } }, 'Today'),
       h('button', { cls: 'btn step', type: 'button', 'aria-label': 'Day after', onclick: () => { dayShown = P.addDays(day, 1); render(); } }, '›')));
   const switches = [
-    !f.ph && h('div', { cls: 'row wrap' }, flip('bro', `${NAME('bro')} works`), flip('market', 'Markets open'), flip('night', 'Worked a night shift')),
-    f.bro && !f.ph && !f.night && h('label', { cls: 'row soft' }, `Pick ${NAME('bro')} up at`, h('input', { type: 'time', value: doc.pickup || settings().pickup, cls: 'chip', onchange: (e) => e.target.value && editDay(day, (d) => { d.pickup = e.target.value; }) }))];
+    !f.ph && h('div', { cls: 'row wrap' }, flip('bro', `${NAME('bro')} works`), flip('market', 'Markets open'), f.bro && h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(f.car), onclick: () => editDay(day, (d) => { d.car = !f.car; if (f.car) d.night = false; }) }, `${NAME('bro')} takes the car`),
+      (f.car || f.night) && flip('night', 'I worked overnight')),
+    !f.ph && h('div', { cls: 'row' }, h('span', { cls: 'soft grow' }, `${NAME('bro')} this week: ${weekDays(day).map((i) => DAYS[i]).join(', ') || 'off'}${f.weekSet ? '' : ' (usual days)'}`), h('button', { cls: 'btn', type: 'button', onclick: () => weekSheet(day) }, f.weekSet ? 'Change' : 'Set week')),
+    p.blocks.some((b) => b.id === 'pickup') && h('div', { cls: 'row' }, h('span', { cls: 'soft grow num' }, `Pick ${NAME('bro')} up at ${clock(P.toMin(p.pickup))}, ${p.drive} min drive${doc.pickup ? '' : ' (usual)'}`), h('button', { cls: 'btn', type: 'button', onclick: () => pickupSheet(day) }, doc.pickup ? 'Change' : 'Set time'))];
+  const lyftGoal = ((f.car || f.night) && p.blocks.reduce((n, b) => n + (b.kind === 'lyft' ? b.goal || 0 : 0), 0)) || g.lyftDay;
 
   const card = cur ? nowCard(day, cur, n.min) : isToday && h('section', { cls: 'now' }, h('p', { cls: 'big' }, 'That is the whole day.'), h('p', { cls: 'soft' }, 'Everything is answered. Get some sleep.'));
 
   const numbers = !f.ph && h('section', { cls: 'trio', 'aria-label': 'Numbers today' },
-    cell(money(t.net), `Lyft after gas, goal ${money(g.lyftDay)}`, t.net, g.lyftDay, 'lyft', 'lyft'),
+    cell(money(t.net), `Lyft after gas, goal ${money(lyftGoal)}`, t.net, lyftGoal, 'lyft', 'lyft'),
     cell(String(t.points), `points or pips, goal ${g.points}`, t.points, g.points, 'trade', 'compound'),
     cell(money(t.personal), `personal account, goal ${money(g.personal)}`, t.personal, g.personal, 'trade', 'personal'));
 
@@ -198,16 +235,18 @@ function today() {
     const s = b.st && b.st.s, live = isToday && b.start <= n.min && n.min < b.end && s !== 'done' && s !== 'skip';
     const missed = !s && b.end <= min;
     const word = { done: `Done${b.st ? ' at ' + clock(b.st.at) : ''}`, skip: 'Skipped', start: 'In progress', snooze: 'Snoozed' }[s] || (missed ? 'No check-in' : live ? 'Now' : '');
-    const extra = [b.goal && `goal ${money(b.goal)}`, b.kind === 'sleep' && sleep && b.id === 'bed' && !f.night && `${span(sleep)} until the alarm`, b.optional && 'optional'].filter(Boolean).join(', ');
+    const extra = [b.goal && `goal ${money(b.goal)}`, b.kind === 'sleep' && sleep && b.id === 'bed' && !f.night && `${span(sleep)} until the alarm`, b.optional && !b.ask && 'optional'].filter(Boolean).join(', ');
     return h('li', { cls: `${s === 'done' ? 'done' : s === 'skip' ? 'skip' : missed ? 'missed' : ''} ${live ? 'is-now' : ''}`, c: b.kind },
       h('time', {}, clock(b.start).replace(' ', ' ')), h('span', { cls: 'dot', 'aria-hidden': 'true' }),
-      h('button', { type: 'button', onclick: () => blockSheet(day, b, f.type) }, h('strong', {}, b.title), h('span', { cls: 'tag num' }, [span(b.end - b.start), extra, word].filter(Boolean).join(' · '))));
+      h('button', { type: 'button', onclick: () => (b.ask ? answer(day, b) : blockSheet(day, b, f.type)) }, h('strong', {}, b.title), h('span', { cls: 'tag num' }, [span(b.end - b.start), extra, word].filter(Boolean).join(' · '))));
   }));
 
-  const due = careDue().filter((c) => c.left !== null && c.left <= 2);
+  const due = careDue().filter((c) => c.left !== null && c.left <= 2), reach = peopleDue().filter((c) => c.left !== null && c.left <= 0), pay = payDue();
   return h('div', { cls: 'split' },
     h('div', { cls: 'cols' }, head, card, numbers,
-      isToday && due.length > 0 && h('section', { cls: 'stack' }, h('h2', {}, `${NAME('dog')} needs`), h('div', { cls: 'list' }, due.map(careRow))),
+      isToday && due.length > 0 && h('section', { cls: 'stack' }, h('h2', {}, `${NAME('dog')} needs`), h('div', { cls: 'list' }, due.map((c) => careRow(c)))),
+      isToday && reach.length > 0 && h('section', { cls: 'stack' }, h('h2', {}, 'People to reach'), h('div', { cls: 'list' }, reach.map((c) => careRow(c, c.pid, c.who)))),
+      isToday && pay.length > 0 && h('section', { cls: 'stack' }, h('h2', {}, 'Money due'), h('div', { cls: 'list' }, pay)),
       isToday && taskList(),
       isToday && h('div', { cls: 'row wrap' }, h('button', { cls: 'btn', type: 'button', onclick: () => bedside(true) }, 'Bedside alarm'), !dayDoc(day).checkin && n.min > 1140 && h('button', { cls: 'btn', type: 'button', onclick: () => closeOutSheet(day) }, 'Close out the day'))),
     h('section', { cls: 'stack' },
@@ -227,7 +266,7 @@ function nowCard(day, { block: b, when }, min) {
     h('div', { cls: 'row wrap' },
       long && s !== 'start'
         ? h('button', { cls: 'btn main', type: 'button', onclick: () => { check(day, b.id, 'start'); toast('Go.'); } }, next ? 'Start early' : 'Start')
-        : h('button', { cls: 'btn main', type: 'button', onclick: () => finish(day, b) }, b.id === 'wake' ? 'I’m up' : 'Done'),
+        : h('button', { cls: 'btn main', type: 'button', onclick: () => finish(day, b) }, b.ask ? 'Answer' : b.id === 'wake' ? 'I’m up' : 'Done'),
       !next && s !== 'start' && h('button', { cls: 'btn', type: 'button', onclick: () => { check(day, b.id, 'snooze', { until: min + 10 }); toast('I’ll ask again in 10 minutes'); } }, 'In 10 min'),
       h('button', { cls: 'btn plain', type: 'button', onclick: () => check(day, b.id, 'skip') }, 'Skip')));
 }
@@ -245,12 +284,25 @@ async function loadTables() {
   } catch (e) { tableError = e.message; }
   render();
 }
+const notesFor = (id) => (S.get('taskNotes', { items: [] }).items.find((x) => x.id === id)?.notes || []);
+function taskNote(t) {
+  const owe = h('input', { type: 'checkbox', name: 'owe' }), more = h('div', { cls: 'two', hidden: true }, field('How much ($)', 'amount', '', { ...NUM, min: 0 }), field('Pay by', 'due', '', { type: 'date' }));
+  owe.addEventListener('change', () => { more.hidden = !owe.checked; });
+  const old = notesFor(t.id);
+  openSheet('Add a note', [h('p', {}, t.title), old.length > 0 && h('div', { cls: 'stack' }, old.map((n) => h('p', { cls: 'soft' }, `${dateText(n.day, { month: 'short', day: 'numeric' })}: ${n.text}`))),
+    field('What is going on with it?', 'text', '', { rows: 3, required: true }, 'textarea'), h('label', { cls: 'row' }, owe, 'Add it to what I owe'), more], null, (v) => {
+    S.update('taskNotes', { items: [] }, (d) => { let x = d.items.find((y) => y.id === t.id); if (!x) d.items.push(x = { id: t.id, title: t.title, notes: [] }); x.notes.push({ id: uid(), text: v.text, day: nowT().day }); });
+    if (v.owe) S.update('budget', NO_BUDGET, (d) => { (d.owed ||= []).push({ id: uid(), title: t.title, amount: Number(v.amount) || 0, paid: 0, due: v.due || '', note: v.text }); });
+    toast(v.owe ? 'Note saved, and added to what you owe' : 'Note saved');
+  });
+}
 function taskList(all) {
   if (!S.state.session) return null;
   if (!tasks) return tableError ? h('p', { cls: 'soft' }, `Tasks did not load: ${tableError}`) : null;
   const d = nowT().day, shown = all ? tasks : tasks.filter((t) => t.due_date <= d && t.due_date >= P.addDays(d, -3)).slice(0, 5);
   return h('section', { cls: 'stack' }, h('h2', {}, all ? 'Every open task' : 'Tasks from Maghbu'),
-    shown.length ? h('div', { cls: 'list' }, shown.map((t) => h('div', { cls: 'row' }, h('span', { cls: 'grow' }, t.title, h('span', { cls: 'soft' }, ` ${dateText(t.due_date, { month: 'short', day: 'numeric' })}`)),
+    shown.length ? h('div', { cls: 'list' }, shown.map((t) => h('div', { cls: 'row' }, h('span', { cls: 'grow' }, t.title, h('span', { cls: 'soft' }, ` ${dateText(t.due_date, { month: 'short', day: 'numeric' })}`), notesFor(t.id).slice(-1).map((n) => h('span', { cls: 'soft', style: 'display:block' }, `Note: ${n.text}`))),
+      h('button', { cls: 'btn plain', type: 'button', onclick: () => taskNote(t) }, 'Note'),
       h('button', { cls: 'btn', type: 'button', onclick: async (e) => {
         e.target.disabled = true;
         const { data, error } = await S.client.from('tasks').update({ status: 'done', completed_at: new Date().toISOString() }).eq('id', t.id).select('id');
@@ -259,8 +311,47 @@ function taskList(all) {
       } }, 'Done')))) : h('p', { cls: 'soft' }, 'Nothing due today.'));
 }
 
+/* ---------- Budget ---------- */
+const NO_BUDGET = { bills: [], limits: [], owed: [] };
+const budget = () => { const b = S.get('budget', NO_BUDGET), live = (l) => (l || []).filter((x) => !x.del); return { bills: live(b.bills).sort((x, y) => x.due - y.due), limits: live(b.limits), owed: live(b.owed) }; };
+const monthOf = (day) => day.slice(0, 7);
+const dueDay = (bill, month) => { const last = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 0)).getUTCDate(); return `${month}-${String(Math.min(bill.due || 1, last)).padStart(2, '0')}`; };
+const until = (day) => { const n = P.daysBetween(nowT().day, day); return n < 0 ? `${-n} days late` : n === 0 ? 'due today' : n === 1 ? 'due tomorrow' : `due ${dateText(day, { month: 'short', day: 'numeric' })}`; };
+const billRow = (b) => {
+  const m = monthOf(nowT().day), paid = b.paid?.[m], at = dueDay(b, m);
+  return h('div', { cls: 'row' }, h('button', { cls: 'btn plain grow', type: 'button', style: 'text-align:left;color:inherit;padding-inline:0', onclick: () => billSheet(b) }, `${b.title}, ${money(b.amount)}`, h('span', { cls: !paid && at < nowT().day ? 'bad' : 'soft', style: 'display:block;font-weight:400' }, paid ? 'Paid this month' : until(at))),
+    h('button', { cls: 'btn', type: 'button', onclick: () => S.update('budget', NO_BUDGET, (d) => { const x = d.bills.find((y) => y.id === b.id); x.paid = { ...x.paid, [m]: !paid }; }) }, paid ? 'Undo' : 'Paid'));
+};
+const oweLeft = (x) => Math.max(0, (x.amount || 0) - (x.paid || 0));
+const oweRow = (x) => h('button', { cls: 'item', type: 'button', onclick: () => oweSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: 'num' }, x.amount ? (oweLeft(x) ? `${money(oweLeft(x))} left` : 'Paid off') : 'Set the amount')), x.amount > 0 && meter(x.paid || 0, x.amount, 'sun'), (x.due || x.note) && h('span', { cls: 'soft' }, [oweLeft(x) > 0 && x.due && until(x.due), x.note].filter(Boolean).join('. ')));
+function payDue() {
+  const day = nowT().day, soon = P.addDays(day, 3), b = budget(), m = monthOf(day);
+  return [...b.bills.filter((x) => !x.paid?.[m] && dueDay(x, m) <= soon).map(billRow), ...b.owed.filter((x) => x.due && x.due <= soon && (oweLeft(x) > 0 || !x.amount)).map(oweRow)];
+}
+const billSheet = (x = {}) => listSheet('budget', x, x.title || 'Add a monthly bill', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, field('Amount a month ($)', 'amount', x.amount, { ...NUM, required: true, min: 0 }), field('Day of the month it is due', 'due', x.due, { ...NUM, required: true, min: 1, max: 31 }))], (v) => ({ title: v.title, amount: Number(v.amount), due: Number(v.due) }), 'bills');
+const limitSheet = (x = {}) => listSheet('budget', x, x.title || 'Add everyday spending', [field('What for, like groceries', 'title', x.title, { required: true }), field('Most to spend a month ($)', 'amount', x.amount, { ...NUM, required: true, min: 0 })], (v) => ({ title: v.title, amount: Number(v.amount) }), 'limits');
+const oweSheet = (x = {}) => listSheet('budget', x, x.title || 'Something you owe', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, field('Total ($)', 'amount', x.amount, { ...NUM, min: 0 }), field('Paid so far ($)', 'paid', x.paid ?? 0, { ...NUM, min: 0 })), h('div', { cls: 'two' }, field('Paying now ($)', 'add', '', NUM), field('Pay by', 'due', x.due, { type: 'date' })), field('Note', 'note', x.note)],
+  (v) => ({ title: v.title, amount: Number(v.amount) || 0, paid: (Number(v.paid) || 0) + (Number(v.add) || 0), due: v.due, note: v.note }), 'owed');
+function budgetView() {
+  const day = nowT().day, m = monthOf(day), b = budget(), all = S.get('money:' + m, []).filter((e) => !e.del), t = P.totals(all);
+  const sum = (l, f = (x) => x.amount || 0) => l.reduce((n, x) => n + f(x), 0), bills = sum(b.bills), unpaid = sum(b.bills.filter((x) => !x.paid?.[m])), owed = sum(b.owed, oweLeft), made = t.lyft + t.other;
+  const part = (title, add, rows, empty) => h('section', { cls: 'stack' }, h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, title), h('button', { cls: 'btn', type: 'button', onclick: () => add() }, 'Add')), rows.length ? h('div', { cls: 'list' }, rows) : h('p', { cls: 'soft' }, empty));
+  return h('div', { cls: 'split' }, h('div', { cls: 'cols' },
+    h('section', { cls: 'now', c: 'sun' }, h('p', { cls: 'soft' }, `${dateText(day, { month: 'long' })}, after gas, spending and every bill`), h('p', { cls: 'big num' }, `${money(made - t.gas - t.spent - bills)} left`),
+      h('p', { cls: 'soft num' }, `Made ${money(made)}. Gas ${money(t.gas)}, spending ${money(t.spent)}, bills ${money(bills)}${unpaid ? ` with ${money(unpaid)} still to pay` : ''}. Trading is left out.`)),
+    part('Monthly bills', billSheet, b.bills.map(billRow), 'Add rent, phone, insurance and the rest. Mii shows each one on Today when it is close.')),
+  h('div', { cls: 'cols' },
+    part(owed ? `What you owe, ${money(owed)}` : 'What you owe', oweSheet, b.owed.map(oweRow), 'Debts and one-time things to pay. Task notes can land here too.'),
+    part('Everyday spending', limitSheet, b.limits.map((x) => { const used = sum(all.filter((e) => e.kind === 'spent' && e.cat === x.id)); return h('button', { cls: 'item', type: 'button', onclick: () => limitSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: used > x.amount ? 'num bad' : 'num soft' }, `${money(used)} of ${money(x.amount)}`)), meter(used, x.amount, 'trade')); }), 'Set a monthly limit for food, fun and so on. Log what you spend with Log money.')));
+}
+
 /* ---------- Money ---------- */
+let moneyView = 'made';
 function moneyTab() {
+  const pick = (id, label) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(moneyView === id), onclick: () => { moneyView = id; render(); } }, label);
+  return h('div', { cls: 'cols' }, h('header', { cls: 'row' }, h('h1', { cls: 'grow' }, 'Money'), h('button', { cls: 'btn main', type: 'button', onclick: () => moneySheet({ kind: moneyView === 'budget' ? 'spent' : 'lyft' }) }, 'Log money')), h('div', { cls: 'row wrap' }, pick('made', 'Lyft and trading'), pick('budget', 'Budget')), moneyView === 'budget' ? budgetView() : madeView());
+}
+function madeView() {
   const day = nowT().day, g = T();
   const week = Array.from({ length: P.weekday(day) === 0 ? 7 : P.weekday(day) }, (_, i) => P.addDays(day, -i)).reverse();
   const w = P.totals(week.flatMap(ledger)), fills = week.flatMap(ledger).filter((e) => e.kind === 'gas');
@@ -272,7 +363,6 @@ function moneyTab() {
   const need = g.lyftDay * 6;
   const dash = (v, s) => (v ? s : h('span', { cls: 'soft' }, '–'));
   return h('div', { cls: 'split' }, h('div', { cls: 'cols' },
-    h('header', { cls: 'row' }, h('h1', { cls: 'grow' }, 'Money'), h('button', { cls: 'btn main', type: 'button', onclick: () => moneySheet() }, 'Log money')),
     h('section', { cls: 'now', c: 'lyft' }, h('p', { cls: 'soft' }, 'Lyft this week, after gas'), h('p', { cls: 'big num' }, money(w.net)), h('div', { cls: 'left' }, h('i', { w: (w.net / need) * 100 })),
       h('p', { cls: 'soft num' }, `Goal ${money(need)} for six days. ${w.hours ? `${money(w.lyft / w.hours)} an hour over ${w.hours} hours.` : 'No Lyft logged yet this week.'}`)),
     h('section', { cls: 'trio' },
@@ -283,8 +373,8 @@ function moneyTab() {
     h('section', { cls: 'stack' }, h('h2', {}, 'This week by day'), h('table', {}, h('thead', {}, h('tr', {}, ['Day', 'Lyft', 'Gas', 'Points', 'Personal'].map((x) => h('th', { scope: 'col' }, x)))),
       h('tbody', {}, rows.map(([d, t]) => h('tr', {}, h('td', {}, DAYS[P.weekday(d)]), h('td', {}, dash(t.lyft, money(t.lyft))), h('td', {}, dash(t.gas, money(t.gas))), h('td', {}, dash(t.points, String(t.points))), h('td', { cls: t.personal < 0 ? 'bad' : '' }, dash(t.personal, money(t.personal))))))))),
   h('section', { cls: 'stack' }, h('h2', {}, 'Last two weeks'), entries.length ? h('div', { cls: 'list' }, entries.map((e) => h('button', { cls: 'item', type: 'button', onclick: () => moneySheet(e) },
-    h('span', { cls: 'top' }, h('span', {}, KINDS.find(([k]) => k === e.kind)[1]), h('span', { cls: 'num' }, e.kind === 'compound' ? `${e.points} ${e.unit === 'forex' ? 'pips' : 'points'}${e.amount ? `, ${money(e.amount)}` : ''}` : (e.kind === 'gas' ? '−' : '') + money(e.amount))),
-    h('span', { cls: 'soft' }, [dateText(e.day, { weekday: 'short', month: 'short', day: 'numeric' }), e.hours && `${e.hours} hours`, e.price && `$${e.price} a gallon`, e.note].filter(Boolean).join(', '))))) : h('p', { cls: 'soft' }, 'Nothing logged yet. Finishing a Lyft run asks for the amount by itself.')));
+    h('span', { cls: 'top' }, h('span', {}, KINDS.find(([k]) => k === e.kind)[1]), h('span', { cls: 'num' }, e.kind === 'compound' ? `${e.points} ${e.unit === 'forex' ? 'pips' : 'points'}${e.amount ? `, ${money(e.amount)}` : ''}` : (e.kind === 'gas' || e.kind === 'spent' ? '−' : '') + money(e.amount))),
+    h('span', { cls: 'soft' }, [dateText(e.day, { weekday: 'short', month: 'short', day: 'numeric' }), e.hours && `${e.hours} hours`, e.price && `$${e.price} a gallon`, e.cat && budget().limits.find((x) => x.id === e.cat)?.title, e.note].filter(Boolean).join(', '))))) : h('p', { cls: 'soft' }, 'Nothing logged yet. Finishing a Lyft run asks for the amount by itself.')));
 }
 
 /* ---------- Goals ---------- */
@@ -310,30 +400,57 @@ function goalsTab() {
       areas.map((a) => h('div', { cls: 'stack' }, h('p', { cls: 'soft' }, a), h('div', { cls: 'list' }, projects.filter((x) => x.area === a).map((x) => h('button', { cls: 'item', type: 'button', onclick: () => projectSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: x.status === 'done' ? 'good' : 'soft' }, STAT[x.status])), h('span', { cls: 'soft' }, [x.owner === 'love' ? NAME('love') : OWNER[x.owner], x.next].filter(Boolean).join('. ')))))))),
     taskList(true)));
 }
-const listSheet = (key, x, title, body, read) => openSheet(title, body, x.id && h('button', { cls: 'btn', type: 'button', onclick: () => { S.update(key, { items: [] }, (d) => { d.items.find((y) => y.id === x.id).del = true; }); sheet.close(); } }, 'Remove'),
-  (v) => S.update(key, { items: [] }, (d) => { const next = { ...x, ...read(v), id: x.id || uid() }, i = d.items.findIndex((y) => y.id === next.id); if (i < 0) d.items.push(next); else d.items[i] = next; }));
+const listSheet = (key, x, title, body, read, list = 'items') => openSheet(title, body, x.id && h('button', { cls: 'btn', type: 'button', onclick: () => { S.update(key, {}, (d) => { d[list].find((y) => y.id === x.id).del = true; }); sheet.close(); } }, 'Remove'),
+  (v) => S.update(key, {}, (d) => { const l = (d[list] ||= []), next = { ...x, ...read(v), id: x.id || uid() }, i = l.findIndex((y) => y.id === next.id); if (i < 0) l.push(next); else l[i] = next; }));
 const fundSheet = (x = {}) => listSheet('funds', x, x.title || 'Save for something', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, field('Target', 'target', x.target, NUM), choose('Money', 'cur', x.cur || 'USD', [['USD', 'US dollars'], ['PHP', 'Pesos']])), h('div', { cls: 'two' }, field('Saved so far', 'saved', x.saved ?? 0, NUM), field('Add to it now', 'add', '', NUM)), field('Note', 'note', x.note)],
   (v) => ({ title: v.title, target: Number(v.target) || 0, cur: v.cur, saved: (Number(v.saved) || 0) + (Number(v.add) || 0), note: v.note }));
 const dateSheet = (x = {}) => listSheet('milestones', x, x.title || 'Add a date', [field('What happens', 'title', x.title, { required: true }), field('When', 'date', x.date, { type: 'date', required: true }), field('Note', 'note', x.note)], (v) => v);
 const projectSheet = (x = {}) => listSheet('projects', x, x.title || 'Something to build', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, field('Part of', 'area', x.area, { required: true }), choose('Where it stands', 'status', x.status || 'todo', Object.entries(STAT))), choose('Who does it', 'owner', x.owner || 'me', Object.entries({ ...OWNER, love: NAME('love') })), field('Next step', 'next', x.next)], (v) => v);
 
-/* ---------- Dog ---------- */
-function careDue() {
-  const c = S.get('care'), day = nowT().day;
+/* ---------- Family ---------- */
+function careDue(pid) {
+  const c = care(pid), day = nowT().day;
   return c.items.filter((x) => !x.del).map((x) => { const last = c.log.filter((l) => l.item === x.id && !l.del).map((l) => l.day).sort().pop() || null; return { ...x, last, left: last ? P.daysBetween(day, P.addDays(last, x.every)) : null }; }).sort((a, b) => (a.left ?? 999) - (b.left ?? 999));
 }
-const careRow = (c) => h('div', { cls: 'row' }, h('button', { cls: 'btn plain grow', type: 'button', style: 'text-align:left;color:inherit;padding-inline:0', onclick: () => careSheet(c) }, c.title, h('span', { cls: c.left !== null && c.left < 0 ? 'bad' : 'soft', style: 'display:block;font-weight:400' },
-  c.left === null ? `Every ${c.every} days. When was the last one?` : c.left < 0 ? `${-c.left} days late` : c.left === 0 ? 'Due today' : `Due in ${c.left} days`)), h('button', { cls: 'btn', type: 'button', onclick: () => logCare(c.id) }, 'Did it today'));
-const careSheet = (c = {}) => openSheet(c.title || 'Add care', [field('Name', 'title', c.title, { required: true }), h('div', { cls: 'two' }, field('Every how many days', 'every', c.every, { ...NUM, required: true, min: 1 }), field('Last done', 'last', c.last, { type: 'date', max: nowT().day })), field('Note', 'note', c.note)],
-  c.id && h('button', { cls: 'btn', type: 'button', onclick: () => { S.update('care', {}, (d) => { d.items.find((y) => y.id === c.id).del = true; }); sheet.close(); } }, 'Remove'),
-  (v) => S.update('care', {}, (d) => { const x = { id: c.id || uid(), title: v.title, every: Number(v.every), note: v.note }, i = d.items.findIndex((y) => y.id === x.id); if (i < 0) d.items.push(x); else d.items[i] = x; if (v.last && v.last !== c.last) d.log.push({ id: uid(), item: x.id, day: v.last }); }));
+const careRow = (c, pid, who) => h('div', { cls: 'row' }, h('button', { cls: 'btn plain grow', type: 'button', style: 'text-align:left;color:inherit;padding-inline:0', onclick: () => careSheet(c, pid) }, who ? `${who}: ${c.title}` : c.title, h('span', { cls: c.left !== null && c.left < 0 ? 'bad' : 'soft', style: 'display:block;font-weight:400' },
+  c.left === null ? `Every ${c.every} days. When was the last one?` : c.left < 0 ? `${-c.left} days late` : c.left === 0 ? 'Due today' : `Due in ${c.left} days`)), h('button', { cls: 'btn', type: 'button', onclick: () => logCare(c.id, pid) }, 'Did it today'));
+const careSheet = (c = {}, pid) => openSheet(c.title || 'Add to keep up with', [field('Name', 'title', c.title, { required: true }), h('div', { cls: 'two' }, field('Every how many days', 'every', c.every, { ...NUM, required: true, min: 1 }), field('Last done', 'last', c.last, { type: 'date', max: nowT().day })), field('Note', 'note', c.note)],
+  c.id && h('button', { cls: 'btn', type: 'button', onclick: () => { editCare(pid, (d) => { d.items.find((y) => y.id === c.id).del = true; }); sheet.close(); } }, 'Remove'),
+  (v) => editCare(pid, (d) => { const x = { id: c.id || uid(), title: v.title, every: Number(v.every), note: v.note }, i = d.items.findIndex((y) => y.id === x.id); if (i < 0) d.items.push(x); else d.items[i] = x; if (v.last && v.last !== c.last) d.log.push({ id: uid(), item: x.id, day: v.last }); }));
 function dogTab() {
-  const care = careDue(), days = lastDays(7);
+  const list = careDue(), days = lastDays(7);
   const walks = days.map((d) => plan(d).blocks.filter((b) => b.kind === 'dog' && b.st?.s === 'done').length);
   const parks = S.get('care').log.filter((l) => l.item === 'park' && days.includes(l.day)).length;
-  return h('div', { cls: 'cols', style: 'max-width:640px' }, h('header', { cls: 'row' }, h('h1', { cls: 'grow' }, NAME('dog')), h('button', { cls: 'btn', type: 'button', onclick: () => careSheet() }, 'Add care')),
+  return h('div', { cls: 'cols', style: 'max-width:640px' }, backToFamily(), h('header', { cls: 'row' }, h('h1', { cls: 'grow' }, NAME('dog')), h('button', { cls: 'btn', type: 'button', onclick: () => careSheet() }, 'Add care')),
     h('section', { cls: 'trio' }, h('div', { cls: 'cell' }, h('b', {}, String(walks[0])), h('span', { cls: 'soft' }, 'times out today')), h('div', { cls: 'cell' }, h('b', {}, String(walks.reduce((a, b) => a + b, 0))), h('span', { cls: 'soft' }, 'times out in 7 days')), h('div', { cls: 'cell' }, h('b', {}, `${parks} of 2`), h('span', { cls: 'soft' }, 'dog park trips in 7 days'))),
-    h('section', { cls: 'stack' }, h('h2', {}, 'What is due'), h('div', { cls: 'list' }, care.map(careRow)), care.some((c) => c.guess) && h('p', { cls: 'soft' }, 'Bath, nails, ears and teeth are starting guesses. Tap one to set how often.')));
+    h('section', { cls: 'stack' }, h('h2', {}, 'What is due'), h('div', { cls: 'list' }, list.map((c) => careRow(c))), list.some((c) => c.guess) && h('p', { cls: 'soft' }, 'Bath, nails, ears and teeth are starting guesses. Tap one to set how often.')));
+}
+
+const people = () => S.get('people', { items: [] }).items.filter((x) => !x.del);
+const peopleDue = () => people().flatMap((p) => careDue(p.id).map((c) => ({ ...c, pid: p.id, who: p.name }))).sort((a, b) => (a.left ?? 999) - (b.left ?? 999));
+let person = null;
+const go = (id) => { person = id; scrollTo(0, 0); render(); };
+const backToFamily = () => h('div', {}, h('button', { cls: 'btn plain', type: 'button', style: 'padding-inline:0', onclick: () => go(null) }, '‹ Family'));
+const birthday = (p) => { if (!p.birthday) return null; const day = nowT().day, on = (y) => y + p.birthday.slice(4); const next = on(day.slice(0, 4)) >= day ? on(day.slice(0, 4)) : on(String(+day.slice(0, 4) + 1)); const n = P.daysBetween(day, next); return n === 0 ? 'Birthday is today' : `Birthday in ${n} days, ${dateText(next, { month: 'long', day: 'numeric' })}`; };
+const personSheet = (p = {}) => listSheet('people', p, p.name || 'Add someone', [h('div', { cls: 'two' }, field('Name', 'name', p.name, { required: true }), field('Who they are to you', 'rel', p.rel)), h('div', { cls: 'two' }, choose('Branch', 'group', p.group || 'family', [['family', 'Family'], ['peers', 'Friends and peers']]), field('Birthday', 'birthday', p.birthday, { type: 'date' })), field('Things to remember about them', 'note', p.note, { rows: 3 }, 'textarea')],
+  (v) => ({ ...v, care: p.care || [{ id: uid(), title: 'Check in', every: 14, guess: true }], log: p.log || [] }));
+function personView(p) {
+  const list = careDue(p.id), log = care(p.id).log.filter((l) => !l.del).sort((a, b) => b.day.localeCompare(a.day)).slice(0, 8), names = Object.fromEntries(care(p.id).items.map((c) => [c.id, c.title]));
+  return h('div', { cls: 'cols', style: 'max-width:640px' }, backToFamily(), h('header', { cls: 'row' }, h('div', { cls: 'grow' }, h('h1', {}, p.name), h('p', { cls: 'soft' }, [p.rel, birthday(p)].filter(Boolean).join('. '))), h('button', { cls: 'btn', type: 'button', onclick: () => personSheet(p) }, 'Edit')),
+    p.note && h('p', {}, p.note),
+    h('section', { cls: 'stack' }, h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, 'Keeping up'), h('button', { cls: 'btn', type: 'button', onclick: () => careSheet({}, p.id) }, 'Add')), list.length ? h('div', { cls: 'list' }, list.map((c) => careRow(c, p.id))) : h('p', { cls: 'soft' }, 'Add calls, visits or anything you want to keep doing.'), list.some((c) => c.guess) && h('p', { cls: 'soft' }, 'These are starting guesses. Tap one to set how often.')),
+    log.length > 0 && h('section', { cls: 'stack' }, h('h2', {}, 'Lately'), h('div', { cls: 'list' }, log.map((l) => h('div', { cls: 'row' }, h('span', { cls: 'grow' }, names[l.item] || 'Something'), h('span', { cls: 'soft' }, dateText(l.day, { month: 'short', day: 'numeric' })))))));
+}
+function familyTab() {
+  if (person === 'dog') return dogTab();
+  const open = people().find((p) => p.id === person); if (open) return personView(open);
+  const word = (l) => { const c = l.find((x) => x.left !== null); return !c ? ['Not logged yet', ''] : c.left < 0 ? [`${c.title}: ${-c.left} days late`, 'late'] : c.left === 0 ? [`${c.title}: today`, 'late'] : [`${c.title}: ${c.left} days`, 'ok']; };
+  const node = (name, list, onclick) => { const [text, state] = word(list); return h('button', { cls: `node ${state}`, type: 'button', onclick }, h('span', { cls: 'face', 'aria-hidden': 'true' }, name.slice(0, 1).toUpperCase()), h('strong', {}, name), h('span', { cls: 'soft' }, text)); };
+  const branch = (title, group, extra) => h('section', { cls: 'branch' }, h('h2', {}, title), h('div', { cls: 'kids' }, people().filter((p) => (p.group || 'family') === group).map((p) => node(p.name, careDue(p.id), () => go(p.id))), extra));
+  const due = peopleDue().filter((c) => c.left !== null && c.left <= 3);
+  return h('div', { cls: 'cols' }, h('header', { cls: 'row' }, h('h1', { cls: 'grow' }, 'Family'), h('button', { cls: 'btn', type: 'button', onclick: () => personSheet() }, 'Add someone')),
+    h('div', { cls: 'tree' }, h('div', { cls: 'node me' }, h('span', { cls: 'face', 'aria-hidden': 'true' }, 'Me')), branch('Family', 'family', node(NAME('dog'), careDue(), () => go('dog'))), branch('Friends and peers', 'peers', !people().some((p) => p.group === 'peers') && h('p', { cls: 'soft' }, 'Nobody here yet.'))),
+    due.length > 0 && h('section', { cls: 'stack' }, h('h2', {}, 'Coming up'), h('div', { cls: 'list' }, due.map((c) => careRow(c, c.pid, c.who)))));
 }
 
 /* ---------- Maghbu ---------- */
@@ -363,7 +480,7 @@ function showAlarm(b, day) {
   const el = $('alarm'), audible = A.ring();
   const face = h('div', { cls: 'clock' }, clock(nowT().min).replace(/ .M/, ''));
   el.replaceChildren(face, h('h1', {}, b.title), h('p', {}, b.say || b.note || ''),
-    h('button', { cls: 'btn', type: 'button', onclick: () => { bedside(false); if (b.kind === 'lyft' || b.kind === 'trade' || b.kind === 'code') { check(day, b.id, 'start'); toast('Go.'); } else finish(day, b); } }, b.id === 'wake' ? 'I’m up' : 'On it'),
+    h('button', { cls: 'btn', type: 'button', onclick: () => { bedside(false); if (b.kind === 'lyft' || b.kind === 'trade' || b.kind === 'code') { check(day, b.id, 'start'); toast('Go.'); } else finish(day, b); } }, b.ask ? 'Answer' : b.id === 'wake' ? 'I’m up' : 'On it'),
     h('button', { cls: 'btn plain', type: 'button', onclick: () => check(day, b.id, 'snooze', { until: nowT().min + (b.id === 'wake' ? 5 : 10) }) }, b.id === 'wake' ? '5 more minutes' : 'In 10 minutes'),
     !audible && h('p', { cls: 'soft', style: 'color:inherit' }, 'Sound is off until you tap the screen once.'));
   el.hidden = false; el.querySelector('button').focus();
@@ -404,7 +521,7 @@ const TABS = {
   today: ['Today', today, 'M12 3v2M5 6l1.4 1.4M19 6l-1.4 1.4M3 15h2M19 15h2M7 15a5 5 0 0 1 10 0M3 19h18'],
   money: ['Money', moneyTab, 'M3 7h18v11H3zM3 11h18M7 15h3'],
   goals: ['Goals', goalsTab, 'M6 21V4M6 4h11l-2.5 4L17 12H6'],
-  dog: ['Dog', dogTab, 'M12 12c-2.5 0-5 2.6-5 5 0 1.6 1.2 2.5 2.6 2.5 1 0 1.6-.5 2.4-.5s1.4.5 2.4.5c1.4 0 2.6-.9 2.6-2.5 0-2.4-2.5-5-5-5zM5.500 10.500v1M9 6v1.500M15 6v1.500M18.500 10.500v1'],
+  family: ['Family', familyTab, 'M12 3a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5zM12 8v4M5 16v-4h14v4M5 16a2.200 2.200 0 1 0 0 4.400 2.200 2.200 0 0 0 0-4.400zM19 16a2.200 2.200 0 1 0 0 4.400 2.200 2.200 0 0 0 0-4.400z'],
   talk: ['Maghbu', talkTab, 'M4 5h16v11H9l-5 4z'],
 };
 let tab = 'today';
@@ -412,7 +529,7 @@ function drawNav() {
   $('nav').replaceChildren(...Object.entries(TABS).map(([id, [label, , d]]) => {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); path.setAttribute('d', d); svg.append(path);
-    return h('button', { type: 'button', 'aria-current': tab === id ? 'page' : null, onclick: () => { tab = id; dayShown = null; scrollTo(0, 0); render(); } }, svg, id === 'dog' ? NAME('dog') : label);
+    return h('button', { type: 'button', 'aria-current': tab === id ? 'page' : null, onclick: () => { tab = id; dayShown = null; person = null; scrollTo(0, 0); render(); } }, svg, label);
   }));
 }
 function gate() {
