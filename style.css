@@ -69,17 +69,20 @@ nav [aria-current] svg { color: var(--sun); }
 
 /* The day as one line, top to bottom */
 .day { list-style: none; margin: 0; padding: 0; position: relative; }
-.day::before { content: ''; position: absolute; left: 69px; top: 12px; bottom: 12px; width: 2px; background: var(--line); }
-.day li { display: grid; grid-template-columns: 54px 32px 1fr; align-items: start; }
+.day::before { content: ''; position: absolute; left: 75px; top: 12px; bottom: 12px; width: 2px; background: var(--line); }
+.day li { display: grid; grid-template-columns: 54px 44px 1fr; align-items: start; }
 .day time { font-size: .85rem; color: var(--soft); padding-top: 13px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.dot { width: 18px; height: 18px; margin: 14px 7px 0 7px; border-radius: 50%; background: var(--sky); border: 3px solid var(--c); position: relative; display: grid; place-items: center; }
+.dot { width: 18px; height: 18px; border-radius: 50%; background: var(--sky); border: 3px solid var(--c); position: relative; display: grid; place-items: center; }
 .done .dot { background: var(--c); }
 .done .dot::after { content: ''; width: 4px; height: 7px; border: solid var(--sky); border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg); }
 .skip .dot, .missed .dot { border-style: dotted; }
+.begun .dot::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
 .day button { border: 0; background: none; text-align: left; padding: 10px 6px 10px 4px; width: 100%; min-height: 46px; border-radius: 12px; }
 .day strong { font-weight: 600; display: block; }
+.day .tick { padding: 14px 0 0; width: 44px; min-height: 46px; display: grid; justify-items: center; align-content: start; background: none; } .day .tick:disabled { cursor: default; }
+.day .tick:not(:disabled):hover .dot { box-shadow: 0 0 0 4px var(--line); }
 .done strong, .skip strong { color: var(--soft); font-weight: 500; }
-.is-now button { background: var(--card); padding-left: 10px; }
+.is-now button:not(.tick) { background: var(--card); padding-left: 10px; }
 .tag { font-size: .85rem; color: var(--soft); }
 
 .list { display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
@@ -87,6 +90,10 @@ nav [aria-current] svg { color: var(--sun); }
 .list button.item { border: 0; width: 100%; text-align: left; display: grid; gap: 7px; }
 .item .top { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
 .item .top > :last-child { text-align: right; }
+.list > div > .item { background: none; padding: 0; flex: 1; min-width: 0; }
+.fold { border: 0; background: none; padding: 6px 0; min-height: 44px; width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; font: inherit; border-radius: 10px; }
+h3 .fold { font: 600 1rem/1.25 system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--soft); }
+.chev { width: 9px; height: 9px; flex: none; margin: 0 3px; border: solid var(--soft); border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform .15s; } [aria-expanded='true'] > .chev { transform: translateY(-2px) rotate(45deg); }
 .empty { color: var(--soft); padding: 14px; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th { font-weight: 500; color: var(--soft); font-size: .82rem; text-align: right; padding: 4px 6px; }
