@@ -41,3 +41,17 @@ export function byDate(items, day) {
   const order = (a, b) => (a + '~' < b + '~' ? -1 : a === b ? 0 : 1);
   return { none, done, years: [...years].sort(([a], [b]) => order(a, b)).map(([year, m]) => ({ year, months: [...m].sort(([a], [b]) => order(a, b)).map(([key, l]) => ({ key, items: l.sort((a, b) => (b.late - a.late) || order(a.by, b.by)) })) })) };
 }
+/* Monthly payments that can be made early. Months are 2027-01 and so on.
+   A bill keeps the month it was paid in, so money paid ahead leaves the month it was really paid. */
+export const addMonth = (m, n = 1) => { const t = +m.slice(0, 4) * 12 + +m.slice(5, 7) - 1 + n; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`; };
+export function payState(marks = {}, m, start = '') {
+  let next = start > m ? start : m;
+  while (marks[next]) next = addMonth(next);
+  return { next, last: Object.keys(marks).filter((k) => marks[k] && k >= m).sort().pop() || null };
+}
+export const billTimes = (paid = {}, m) => (typeof paid[m] === 'string' && paid[m] !== m ? 0 : 1) + Object.keys(paid).filter((k) => k !== m && paid[k] === m).length;
+export function loanTaken(x, m) {
+  const left = Math.max(0, (x.amount || 0) - (x.paid || 0)), done = Object.keys(x.months || {}).filter((k) => (x.early?.[k] || k) === m).reduce((n, k) => n + (x.months[k] || 0), 0);
+  const open = x.monthly && !x.months?.[m] && !(x.start > m) ? Math.min(x.monthly, left) : 0;
+  return { done, open };
+}
