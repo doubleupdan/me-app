@@ -1,6 +1,7 @@
 import * as P from './plan.js';
 import * as S from './store.js';
 import * as A from './alarm.js';
+import * as B from './bank.js';
 
 /* ---------- small helpers ---------- */
 const $ = (id) => document.getElementById(id);
@@ -58,9 +59,9 @@ const logCare = (item, pid) => { editCare(pid, (c) => c.log.push({ id: uid(), it
 
 /* ---------- sheets ---------- */
 const sheet = $('sheet');
-function openSheet(title, body, buttons, onsubmit) {
+function openSheet(title, body, buttons, onsubmit, save = 'Save') {
   const form = h('form', { method: 'dialog', onsubmit: (e) => { e.preventDefault(); if (onsubmit(Object.fromEntries(new FormData(form))) !== false) sheet.close(); } },
-    h('h2', {}, title), body, h('div', { cls: 'row wrap' }, h('button', { cls: 'btn main grow', type: 'submit' }, 'Save'), buttons, h('button', { cls: 'btn plain', type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+    h('h2', {}, title), body, h('div', { cls: 'row wrap' }, h('button', { cls: 'btn main grow', type: 'submit' }, save), buttons, h('button', { cls: 'btn plain', type: 'button', onclick: () => sheet.close() }, 'Cancel')));
   sheet.replaceChildren(form);
   if (!sheet.open) sheet.showModal();
   return form;
@@ -334,21 +335,88 @@ const oweSheet = (x = {}) => listSheet('budget', x, x.title || 'Something you ow
   (v) => ({ title: v.title, amount: Number(v.amount) || 0, paid: (Number(v.paid) || 0) + (Number(v.add) || 0), due: v.due, note: v.note }), 'owed');
 function budgetView() {
   const day = nowT().day, m = monthOf(day), b = budget(), all = S.get('money:' + m, []).filter((e) => !e.del), t = P.totals(all);
-  const sum = (l, f = (x) => x.amount || 0) => l.reduce((n, x) => n + f(x), 0), bills = sum(b.bills), unpaid = sum(b.bills.filter((x) => !x.paid?.[m])), owed = sum(b.owed, oweLeft), made = t.lyft + t.other;
+  const sum = (l, f = (x) => x.amount || 0) => l.reduce((n, x) => n + f(x), 0), bills = sum(b.bills), unpaid = sum(b.bills.filter((x) => !x.paid?.[m])), owed = sum(b.owed, oweLeft);
+  /* With a bank connected, its numbers replace the ones logged by hand, so nothing counts twice. */
+  const live = Boolean(bank?.on && bank.synced_at), sorted = live ? bankTx() : [], s = live && B.monthSums(sorted, m), gas = live ? s.by.gas || 0 : t.gas, spent = live ? s.spent - gas : t.spent, made = live ? s.made : t.lyft + t.other;
   const part = (title, add, rows, empty) => h('section', { cls: 'stack' }, h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, title), h('button', { cls: 'btn', type: 'button', onclick: () => add() }, 'Add')), rows.length ? h('div', { cls: 'list' }, rows) : h('p', { cls: 'soft' }, empty));
   return h('div', { cls: 'split' }, h('div', { cls: 'cols' },
-    h('section', { cls: 'now', c: 'sun' }, h('p', { cls: 'soft' }, `${dateText(day, { month: 'long' })}, after gas, spending and every bill`), h('p', { cls: 'big num' }, `${money(made - t.gas - t.spent - bills)} left`),
-      h('p', { cls: 'soft num' }, `Made ${money(made)}. Gas ${money(t.gas)}, spending ${money(t.spent)}, bills ${money(bills)}${unpaid ? ` with ${money(unpaid)} still to pay` : ''}. Trading is left out.`)),
+    h('section', { cls: 'now', c: 'sun' }, h('p', { cls: 'soft' }, `${dateText(day, { month: 'long' })}, after gas, spending and every bill`), h('p', { cls: 'big num' }, `${money(made - gas - spent - bills)} left`),
+      h('p', { cls: 'soft num' }, `Made ${money(made)}. Gas ${money(gas)}, spending ${money(spent)}, bills ${money(bills)}${unpaid ? ` with ${money(unpaid)} still to pay` : ''}. ${live ? 'This comes from your bank, so what you log by hand is not added.' : 'Trading is left out.'}`)),
+    live && txPart(sorted, m),
     part('Monthly bills', billSheet, b.bills.map(billRow), 'Add rent, phone, insurance and the rest. Mii shows each one on Today when it is close.')),
   h('div', { cls: 'cols' },
     part(owed ? `What you owe, ${money(owed)}` : 'What you owe', oweSheet, b.owed.map(oweRow), 'Debts and one-time things to pay. Task notes can land here too.'),
-    part('Everyday spending', limitSheet, b.limits.map((x) => { const used = sum(all.filter((e) => e.kind === 'spent' && e.cat === x.id)); return h('button', { cls: 'item', type: 'button', onclick: () => limitSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: used > x.amount ? 'num bad' : 'num soft' }, `${money(used)} of ${money(x.amount)}`)), meter(used, x.amount, 'trade')); }), 'Set a monthly limit for food, fun and so on. Log what you spend with Log money.')));
+    part('Everyday spending', limitSheet, b.limits.map((x) => { const used = live ? s.by[x.id] || 0 : sum(all.filter((e) => e.kind === 'spent' && e.cat === x.id)); return h('button', { cls: 'item', type: 'button', onclick: () => limitSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: used > x.amount ? 'num bad' : 'num soft' }, `${money(used)} of ${money(x.amount)}`)), meter(used, x.amount, 'trade')); }), live ? 'Set a monthly limit for food, fun and so on, then sort your bank transactions into them.' : 'Set a monthly limit for food, fun and so on. Log what you spend with Log money.'),
+    bankPart()));
+}
+
+/* ---------- Bank ---------- */
+let bank = null, bankError = '', bankAll = false;
+async function loadBank() {
+  if (!S.state.session) return;
+  try {
+    const day = nowT().day, m = monthOf(day);
+    bank = await S.readBank(P.addDays(m + '-01', -5)); bankError = '';
+    /* A transaction sorted as a bill marks that bill paid, unless he already said otherwise. */
+    const seen = Object.keys(B.monthSums(bankTx(), m).bills).filter((id) => budget().bills.some((x) => x.id === id && x.paid?.[m] === undefined));
+    if (seen.length) S.update('budget', NO_BUDGET, (d) => d.bills.forEach((x) => { if (seen.includes(x.id)) x.paid = { ...x.paid, [m]: true }; }));
+  } catch (e) { bankError = navigator.onLine ? e.message : 'this needs the internet'; }
+  render();
+}
+/* Only dollar accounts go into the budget. */
+const bankTx = () => { const usd = new Set(bank.accounts.filter((a) => a.currency === 'USD').map((a) => a.id)); return B.sortTx(bank.tx.filter((t) => usd.has(t.account_id)), S.get('bankTags', {})); };
+const catName = (c) => (c.startsWith('bill:') ? budget().bills.find((x) => x.id === c.slice(5))?.title : { income: 'Money in', gas: 'Gas', other: 'Something else', skip: 'Not counted' }[c] || budget().limits.find((x) => x.id === c)?.title) || 'Needs sorting';
+const txRow = (t) => h('button', { cls: 'item', type: 'button', onclick: () => txSheet(t) }, h('span', { cls: 'top' }, h('span', { style: 'overflow-wrap:anywhere' }, t.description), h('span', { cls: t.amount > 0 ? 'num good' : 'num' }, (t.amount > 0 ? '+' : '−') + money(Math.abs(t.amount)))), h('span', { cls: 'soft' }, `${dateText(t.day, { month: 'short', day: 'numeric' })}, ${catName(t.cat)}`));
+function txSheet(t) {
+  const b = budget(), shop = B.merchant(t.description), kinds = [...b.limits.map((x) => [x.id, x.title]), ['gas', 'Gas'], ...b.bills.map((x) => ['bill:' + x.id, `Bill: ${x.title}`]), ['other', 'Something else'], ['income', 'Money in'], ['skip', 'Do not count it (moved between my accounts)']];
+  openSheet('What was this?', [h('p', {}, t.description), h('p', { cls: 'soft num' }, `${money(t.amount)}, ${dateText(t.day)}`), choose('Put it under', 'cat', kinds.some(([k]) => k === t.cat) ? t.cat : t.amount > 0 ? 'income' : kinds[0][0], kinds),
+    shop && h('label', { cls: 'row' }, h('input', { type: 'checkbox', name: 'rule' }), h('span', {}, `Always do this for ${shop}`))], null, (v) => {
+    S.update('bankTags', {}, (d) => {
+      const put = (list, id) => { const l = (d[list] ||= []), x = l.find((y) => y.id === id); if (x) x.cat = v.cat; else l.push({ id, cat: v.cat }); };
+      put('tx', t.id); if (v.rule) put('rules', shop + (t.amount > 0 ? '+' : '-'));
+    });
+    if (v.cat.startsWith('bill:')) S.update('budget', NO_BUDGET, (d) => { const x = d.bills.find((y) => y.id === v.cat.slice(5)); x.paid = { ...x.paid, [monthOf(t.day)]: true }; });
+  });
+}
+async function bankRun(action, token, done) {
+  const out = await S.bankDo(action, token);
+  await loadBank();
+  toast(out.fresh ? 'Already checked within the last hour' : out.messages?.[0] || done);
+}
+function connectSheet() {
+  const msg = h('p', { cls: 'bad', role: 'alert' });
+  let busy = false;
+  const form = openSheet('Connect your bank', [
+    h('ol', { cls: 'steps' }, h('li', {}, h('a', { href: 'https://bridge.simplefin.org/simplefin/create', target: '_blank', rel: 'noopener noreferrer' }, 'Open SimpleFIN'), ' and make your account.'), h('li', {}, 'Connect your bank there. Mii never sees your bank password.'), h('li', {}, 'Make a setup token, copy it and paste it here.')),
+    field('Setup token', 'token', '', { rows: 3, required: true, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' }, 'textarea'),
+    h('p', { cls: 'soft' }, 'Mii can only read balances and transactions. It cannot move money.'), msg], null, (v) => {
+    if (busy) return false;
+    const go = form.querySelector('[type=submit]'); busy = go.disabled = true; go.textContent = 'Connecting'; msg.textContent = '';
+    bankRun('connect', v.token, 'Your bank is connected').then(() => sheet.close(), (e) => { msg.textContent = e.name === 'TimeoutError' ? 'This is taking too long. Close this and look at Budget again in a minute.' : e.message; busy = go.disabled = false; go.textContent = 'Connect'; });
+    return false;
+  }, 'Connect');
+}
+const disconnectSheet = () => openSheet('Disconnect your bank?', [h('p', {}, 'Mii forgets the connection and deletes the balances and transactions it brought in. Your bills, limits and what you owe stay.'), h('p', { cls: 'soft' }, 'To stop paying for SimpleFIN, cancel it on their site too.')], null, () => { bankRun('disconnect', null, 'Your bank is disconnected').catch((e) => toast(e.message)); }, 'Disconnect');
+function bankPart() {
+  if (!S.state.session) return null;
+  const top = (...kids) => h('section', { cls: 'stack' }, h('h2', {}, 'Your bank'), kids);
+  if (!bank) return top(h('p', { cls: 'soft' }, bankError ? `Your bank did not load: ${bankError}` : 'Loading'));
+  if (!bank.on) return top(h('p', { cls: 'soft' }, 'Connect it and Mii fills in what you make and spend by itself. Read only.'), h('div', {}, h('button', { cls: 'btn', type: 'button', onclick: connectSheet }, 'Connect your bank')));
+  const at = bank.synced_at && new Date(bank.synced_at).toLocaleString('en-US', { timeZone: settings().tz, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return top(bank.accounts.length > 0 && h('div', { cls: 'list' }, bank.accounts.map((a) => h('div', { cls: 'row' }, h('span', { cls: 'grow' }, a.name, h('span', { cls: 'soft', style: 'display:block' }, a.bank)), h('b', { cls: 'num' }, a.currency === 'USD' ? money(a.balance) : `${a.balance} ${/^[A-Z]{3}$/.test(a.currency) ? a.currency : 'points'}`)))),
+    (bank.messages || []).map((x) => h('p', { cls: 'bad' }, x)), h('p', { cls: 'soft' }, bankError ? `Could not refresh: ${bankError}` : at ? `Updated ${at}. Mii checks three times a day.` : 'No update has come in yet.'),
+    h('div', { cls: 'row wrap' }, h('button', { cls: 'btn', type: 'button', onclick: async (e) => { e.target.disabled = true; try { await bankRun('sync', null, 'Your bank is up to date'); } catch (err) { toast(err.message); } render(); } }, 'Update now'), h('button', { cls: 'btn plain', type: 'button', onclick: disconnectSheet }, 'Disconnect')));
+}
+function txPart(sorted, m) {
+  const mine = sorted.filter((t) => monthOf(t.day) === m), open = mine.filter((t) => !t.cat), shown = bankAll ? mine : open.slice(0, 8);
+  return h('section', { cls: 'stack' }, h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, bankAll ? 'Everything this month' : open.length ? `Needs sorting, ${open.length}` : 'Bank transactions'), h('button', { cls: 'btn', type: 'button', onclick: () => { bankAll = !bankAll; render(); } }, bankAll ? 'Show less' : 'See all')),
+    shown.length ? h('div', { cls: 'list' }, shown.map(txRow)) : h('p', { cls: 'soft' }, mine.length ? 'Everything is sorted.' : 'Nothing from your bank this month yet.'));
 }
 
 /* ---------- Money ---------- */
 let moneyView = 'made';
 function moneyTab() {
-  const pick = (id, label) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(moneyView === id), onclick: () => { moneyView = id; render(); } }, label);
+  const pick = (id, label) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(moneyView === id), onclick: () => { moneyView = id; render(); if (id === 'budget') loadBank(); } }, label);
   return h('div', { cls: 'cols' }, h('header', { cls: 'row' }, h('h1', { cls: 'grow' }, 'Money'), h('button', { cls: 'btn main', type: 'button', onclick: () => moneySheet({ kind: moneyView === 'budget' ? 'spent' : 'lyft' }) }, 'Log money')), h('div', { cls: 'row wrap' }, pick('made', 'Lyft and trading'), pick('budget', 'Budget')), moneyView === 'budget' ? budgetView() : madeView());
 }
 function madeView() {
@@ -560,7 +628,7 @@ function boot() {
   render();
   if (!settings()) return;
   if (settings().needsSetup) setupSheet(true);
-  loadTables(); tick(); S.renewPush();
+  loadTables(); loadBank(); tick(); S.renewPush();
   if (!ticking) { ticking = true; setInterval(tick, 5000); setInterval(render, 30000); }
 }
 function openBlock(id) { if (!id || !settings()) return; const d = nowT().day, b = plan(d).blocks.find((x) => x.id === id); if (b && !['done', 'skip', 'start'].includes(b.st?.s)) showAlarm(b, d); }

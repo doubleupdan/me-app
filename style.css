@@ -114,6 +114,7 @@ dialog h2 { font-size: 1.4rem; }
 .ok .face { border-color: var(--good); } .late .face { border-color: var(--bad); }
 .me .face { width: 72px; height: 72px; background: var(--sun); color: var(--on-sun); border-color: transparent; }
 .me { padding-bottom: 0; }
+.steps { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; } .steps a { color: inherit; font-weight: 650; }
 input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--sun); flex: none; }
 
 .msgs { display: grid; gap: 10px; }

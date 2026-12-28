@@ -123,6 +123,29 @@ export async function chat(message) {
   return out.reply;
 }
 
+/* Bank feed. The app only ever sees accounts and transactions, and keeps no copy of them on the device. */
+export async function readBank(from) {
+  const [status] = await readTable('bank_status', (q) => q.select('connected_at,synced_at,messages'));
+  if (!status) return { on: false, accounts: [], tx: [] };
+  const accounts = await readTable('bank_accounts', (q) => q.select('id,bank,name,currency,balance,balance_at').order('bank').order('name')), tx = [];
+  for (let i = 0; ; i += 1000) {
+    const page = await readTable('bank_tx', (q) => q.select('id,account_id,day,amount,description').gte('day', from).order('day', { ascending: false }).order('id').range(i, i + 999));
+    tx.push(...page); if (page.length < 1000) break;
+  }
+  return { on: true, ...status, accounts, tx };
+}
+export async function bankDo(action, token) {
+  const { data } = await client.auth.getSession();
+  if (!data.session) throw new Error('Sign in first.');
+  const res = await fetch(CONFIG.supabaseUrl + '/functions/v1/bank-sync', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + data.session.access_token },
+    body: JSON.stringify({ action, token }), signal: AbortSignal.timeout(120000),
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.error || 'The bank update did not work. Try again in a few minutes.');
+  return out;
+}
+
 /* Phone and computer notifications */
 export const pushState = () => (!('PushManager' in window) || !('serviceWorker' in navigator) ? 'unsupported' : Notification.permission);
 export const needsHomeScreen = () => /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone;
