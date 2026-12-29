@@ -49,7 +49,20 @@ export function payState(marks = {}, m, start = '') {
   while (marks[next]) next = addMonth(next);
   return { next, last: Object.keys(marks).filter((k) => marks[k] && k >= m).sort().pop() || null };
 }
-export const billTimes = (paid = {}, m) => (typeof paid[m] === 'string' && paid[m] !== m ? 0 : 1) + Object.keys(paid).filter((k) => k !== m && paid[k] === m).length;
+/* What a month's bill really cost, when he entered it; otherwise the usual amount. */
+export const billCost = (x, k) => x.cost?.[k] ?? x.amount ?? 0;
+/* Money a bill takes out of month m: its own month unless that was paid early, plus any later month paid in m. */
+export function billTaken(x, m) {
+  const paid = x.paid || {}, own = typeof paid[m] === 'string' && paid[m] !== m ? 0 : billCost(x, m);
+  return Object.keys(paid).filter((k) => k !== m && paid[k] === m).reduce((n, k) => n + billCost(x, k), own);
+}
+/* Dates can be a day, a month (2027-01) or a year (2027). */
+export const stillAhead = (date, day) => date >= day.slice(0, date.length);
+export function dateIn(date, day) {
+  const now = +day.slice(0, 4) * 12 + +day.slice(5, 7);
+  if (date.length === 4) return date === day.slice(0, 4) ? 'this year' : date === String(+day.slice(0, 4) + 1) ? 'next year' : `${date - day.slice(0, 4)} years`;
+  const n = +date.slice(0, 4) * 12 + +date.slice(5, 7) - now; return n <= 0 ? 'this month' : n === 1 ? 'next month' : `${n} months`;
+}
 export function loanTaken(x, m) {
   const left = Math.max(0, (x.amount || 0) - (x.paid || 0)), done = Object.keys(x.months || {}).filter((k) => (x.early?.[k] || k) === m).reduce((n, k) => n + (x.months[k] || 0), 0);
   const open = x.monthly && !x.months?.[m] && !(x.start > m) ? Math.min(x.monthly, left) : 0;

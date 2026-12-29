@@ -4,7 +4,7 @@ import * as A from './alarm.js';
 import * as B from './bank.js';
 import { didOn, readDay, record, settle, stopOpen, unsettle } from './did.js';
 import { readChange } from './change.js';
-import { billTimes, byDate, loanTaken, payState, tidy, slices, bookOf } from './tasks.js';
+import { billCost, billTaken, byDate, dateIn, stillAhead, loanTaken, payState, tidy, slices, bookOf } from './tasks.js';
 
 /* ---------- small helpers ---------- */
 const $ = (id) => document.getElementById(id);
@@ -474,10 +474,14 @@ const monthName = (k, o = { month: 'short' }) => dateText(k + '-15', o);
 const payButtons = (st, m, pay, undo) => [st.last && h('button', { cls: 'btn plain', type: 'button', onclick: undo }, 'Undo'), pay && h('button', { cls: 'btn', type: 'button', onclick: pay }, st.next === m ? 'Paid' : `Pay ${monthName(st.next)}`)];
 const billRow = (b) => {
   const m = monthOf(nowT().day), st = payState(b.paid, m), paid = st.next > m, at = b.due ? dueDay(b, m) : '';
-  const mark = (k, v) => () => S.update('budget', NO_BUDGET, (d) => { const x = d.bills.find((y) => y.id === b.id); x.paid = { ...x.paid, [k]: v }; });
-  return h('div', { cls: 'row' }, h('button', { cls: 'btn plain grow', type: 'button', style: 'text-align:left;color:inherit;padding-inline:0', onclick: () => billSheet(b) }, b.amount ? `${b.title}, ${money(b.amount, b.cur)}` : b.title, h('span', { cls: !paid && at && at < nowT().day ? 'bad' : 'soft', style: 'display:block;font-weight:400' }, [!b.amount ? 'No amount yet' : paid ? (st.last > m ? h('span', { cls: 'good' }, `Paid ahead through ${monthName(st.last, { month: 'long' })}`) : `Paid this month${b.due ? `, next one ${until(dueDay(b, st.next))}` : ''}`) : at ? cap(until(at)) : 'No due day yet', b.note && `. ${b.note}`])),
-    b.amount > 0 && payButtons(st, m, mark(st.next, m), mark(st.last, false)));
+  const mark = (k, v) => () => S.update('budget', NO_BUDGET, (d) => { const x = d.bills.find((y) => y.id === b.id); x.paid = { ...x.paid, [k]: v }; if (!v) x.cost = { ...x.cost, [k]: null }; });
+  const real = st.last && b.cost?.[st.last] != null && `${money(b.cost[st.last], b.cur)} for ${monthName(st.last, { month: 'long' })}`;
+  return h('div', { cls: 'row' }, h('button', { cls: 'btn plain grow', type: 'button', style: 'text-align:left;color:inherit;padding-inline:0', onclick: () => billSheet(b) }, b.amount ? `${b.title}, ${money(b.amount, b.cur)}` : b.title, h('span', { cls: !paid && at && at < nowT().day ? 'bad' : 'soft', style: 'display:block;font-weight:400' }, [!b.amount ? 'No amount yet' : paid ? (st.last > m ? h('span', { cls: 'good' }, `Paid ahead through ${monthName(st.last, { month: 'long' })}`) : `Paid this month${b.due ? `, next one ${until(dueDay(b, st.next))}` : ''}`) : at ? cap(until(at)) : 'No due day yet', real && `. Really paid ${real}`, b.note && `. ${b.note}`])),
+    b.amount > 0 && payButtons(st, m, b.varies ? () => paySheet(b, st.next, m) : mark(st.next, m), mark(st.last, false)));
 };
+/* Bills that change every month ask what it really came to. */
+const paySheet = (b, k, m) => openSheet(`${b.title}, ${monthName(k, { month: 'long' })}`, [field(`What it came to${b.cur === 'PHP' ? ' (₱)' : ' ($)'}`, 'cost', b.amount, { ...NUM, required: true, min: 0 }), h('p', { cls: 'soft' }, `Usually up to ${money(b.amount, b.cur)}.`)], null,
+  (v) => { S.update('budget', NO_BUDGET, (d) => { const x = d.bills.find((y) => y.id === b.id); x.paid = { ...x.paid, [k]: m }; x.cost = { ...x.cost, [k]: Number(v.cost) }; }); toast(`${b.title}: paid`); }, 'Paid');
 const laterRow = (b) => h('div', { cls: 'row' }, h('button', { cls: 'btn plain grow', type: 'button', style: 'text-align:left;color:inherit;padding-inline:0', onclick: () => billSheet(b) }, b.amount ? `${b.title}, ${money(b.amount, b.cur)}` : `${b.title}, no amount yet`, b.note && h('span', { cls: 'soft', style: 'display:block;font-weight:400' }, b.note)), h('button', { cls: 'btn', type: 'button', onclick: () => { S.update('budget', NO_BUDGET, (d) => { d.bills.find((y) => y.id === b.id).later = false; }); toast(`${b.title} is in your monthly bills now`); } }, 'Start'));
 const oweLeft = (x) => Math.max(0, (x.amount || 0) - (x.paid || 0));
 const oweUsd = (x) => usd(oweLeft(x), x.cur, rate());
@@ -505,7 +509,7 @@ const BOOKS = [['ph', 'Philippines'], ['us', 'American'], ['biz', 'Business']];
 let book = 'all';
 const bookField = (x) => choose('Which budget', 'book', x.id ? bookOf(x) : book === 'all' ? 'us' : book, BOOKS);
 const costFields = (x, name = 'Amount a month', value = x.amount) => h('div', { cls: 'two' }, field(name, 'amount', value, { ...NUM, required: true, min: 0 }), choose('Money', 'cur', x.cur || 'USD', CUR));
-const billSheet = (x = {}) => listSheet('budget', x, x.title || 'Add a monthly bill', [field('Name', 'title', x.title, { required: true }), costFields(x), bookField(x), field('Day of the month it is due, if you know it', 'due', x.due, { ...NUM, min: 1, max: 31 }), choose('Are you paying it yet?', 'when', x.later ? 'later' : 'now', [['now', 'Yes, every month'], ['later', 'Not yet, it starts later']]), field('Note', 'note', x.note)], (v) => ({ title: v.title, later: v.when === 'later', amount: Number(v.amount), cur: v.cur, book: v.book, due: Number(v.due) || 0, note: v.note }), 'bills');
+const billSheet = (x = {}) => { const k = payState(x.paid, monthOf(nowT().day)).last; return listSheet('budget', x, x.title || 'Add a monthly bill', [field('Name', 'title', x.title, { required: true }), costFields(x), bookField(x), field('Day of the month it is due, if you know it', 'due', x.due, { ...NUM, min: 1, max: 31 }), choose('Are you paying it yet?', 'when', x.later ? 'later' : 'now', [['now', 'Yes, every month'], ['later', 'Not yet, it starts later']]), h('label', { cls: 'row' }, h('input', { type: 'checkbox', name: 'varies', checked: Boolean(x.varies), style: 'width:22px;height:22px' }), h('span', {}, 'The amount changes every month')), k && field(`What you really paid for ${monthName(k, { month: 'long' })}, if different`, 'cost', x.cost?.[k], { ...NUM, min: 0 }), field('Note', 'note', x.note)], (v) => ({ title: v.title, later: v.when === 'later', amount: Number(v.amount), cur: v.cur, book: v.book, due: Number(v.due) || 0, note: v.note, varies: Boolean(v.varies), ...(k && { cost: { ...x.cost, [k]: v.cost === '' ? null : Number(v.cost) } }) }), 'bills'); };
 /* Everyday spending is counted per week, Sunday to Saturday. Entries from before that kept a monthly amount. */
 const weekly = (x) => x.week ?? Math.round(((x.amount || 0) * 12) / 52);
 const limitSheet = (x = {}) => listSheet('budget', x, x.title || 'Add weekly spending', [field('What for, like groceries', 'title', x.title, { required: true }), costFields(x, 'Amount a week', x.id ? weekly(x) : ''), bookField(x), field('Note', 'note', x.note)], (v) => ({ title: v.title, week: Number(v.amount), amount: Math.round((Number(v.amount) * 52) / 12), cur: v.cur, book: v.book, note: v.note }), 'limits');
@@ -559,7 +563,7 @@ function debtView() {
 }
 function budgetView() {
   const day = nowT().day, m = monthOf(day), b = budget(), all = S.get('money:' + m, []).filter((e) => !e.del), t = P.totals(all);
-  const loans = sum(b.owed, (x) => loanMonth(x, m)), bills = sum(b.bills, inUsd), taken = sum(b.bills, (x) => inUsd(x) * billTimes(x.paid, m)), unpaid = sum(b.bills.filter((x) => !x.paid?.[m]), inUsd) + sum(b.owed, (x) => usd(loanTaken(x, m).open, x.cur, rate())), perWeek = sum(b.limits, (x) => usd(weekly(x), x.cur, rate()));
+  const loans = sum(b.owed, (x) => loanMonth(x, m)), bills = sum(b.bills, inUsd), taken = sum(b.bills, (x) => usd(billTaken(x, m), x.cur, rate())), unpaid = sum(b.bills.filter((x) => !x.paid?.[m]), inUsd) + sum(b.owed, (x) => usd(loanTaken(x, m).open, x.cur, rate())), perWeek = sum(b.limits, (x) => usd(weekly(x), x.cur, rate()));
   /* With a bank connected, its numbers replace the ones logged by hand, so nothing counts twice. */
   const live = Boolean(bank?.on && bank.synced_at), sorted = live ? bankTx() : [], s = live && B.monthSums(sorted, m), gas = live ? s.by.gas || 0 : t.gas, spent = live ? s.spent - gas : t.spent, made = live ? s.made : t.lyft + t.other;
   const spentIn = (x, wk) => { const end = P.addDays(wk, 6); return live ? sum(sorted.filter((e) => e.cat === x.id && e.day >= wk && e.day <= end), (e) => -e.amount) : sum(Array.from({ length: 7 }, (_, i) => P.addDays(wk, i)).flatMap(ledger).filter((e) => e.kind === 'spent' && e.cat === x.id)); };
@@ -707,8 +711,8 @@ function fundPart(title) {
 }
 let allDates = false;
 function datesPart() {
-  const day = nowT().day, l = S.get('milestones').items.filter((m) => !m.del && m.date >= day).sort((a, b) => a.date.localeCompare(b.date));
-  return fold('dates', 'Dates coming up', [h('div', { cls: 'list' }, (allDates ? l : l.slice(0, 4)).map((m) => h('button', { cls: 'item', type: 'button', onclick: () => dateSheet(m) }, h('span', { cls: 'top' }, h('span', {}, m.title), h('span', { cls: 'soft num' }, `${P.daysBetween(day, m.date).toLocaleString()} days`)), h('span', { cls: 'soft' }, [dateText(m.date, { month: 'long', day: 'numeric', year: 'numeric' }), m.note].filter(Boolean).join('. '))))),
+  const day = nowT().day, l = S.get('milestones').items.filter((m) => !m.del && stillAhead(m.date, day)).sort((a, b) => (a.date + '-99-99').slice(0, 10).localeCompare((b.date + '-99-99').slice(0, 10)));
+  return fold('dates', 'Dates coming up', [h('div', { cls: 'list' }, (allDates ? l : l.slice(0, 4)).map((m) => h('button', { cls: 'item', type: 'button', onclick: () => dateSheet(m) }, h('span', { cls: 'top' }, h('span', {}, m.title), h('span', { cls: 'soft num' }, m.date.length < 10 ? dateIn(m.date, day) : `${P.daysBetween(day, m.date).toLocaleString()} days`)), h('span', { cls: 'soft' }, [m.date.length === 4 ? `Any time in ${m.date}` : m.date.length === 7 ? `Any day in ${dateText(m.date + '-15', { month: 'long', year: 'numeric' })}` : dateText(m.date, { month: 'long', day: 'numeric', year: 'numeric' }), m.note].filter(Boolean).join('. '))))),
     l.length > 4 && h('div', {}, h('button', { cls: 'btn plain', type: 'button', style: 'padding-inline:0', onclick: () => { allDates = !allDates; render(); } }, allDates ? 'Show fewer' : `See all ${l.length}`))], { extra: h('button', { cls: 'btn', type: 'button', onclick: () => dateSheet() }, 'Add') });
 }
 /* A savings goal can hold a shopping list. */
@@ -721,15 +725,20 @@ function fundSheet(x = {}) {
   (v) => ({ title: v.title, target: Number(v.target) || 0, cur: v.cur, saved: (Number(v.saved) || 0) + (Number(v.add) || 0), later: v.when !== 'trip', place: v.when === 'us' ? 'us' : 'ph', note: v.note,
     parts: [...(x.parts || []).map((p) => (gone.has(p.id) ? { ...p, del: true } : p.del ? p : { ...p, got: Boolean(v['got-' + p.id]), price: Number(v['price-' + p.id]) || 0 })), ...(v.newPart.trim() ? [{ id: uid(), title: v.newPart.trim(), price: Number(v.newPrice) || 0 }] : [])] }));
 }
-const dateSheet = (x = {}) => listSheet('milestones', x, x.title || 'Add a date', [field('What happens', 'title', x.title, { required: true }), field('When', 'date', x.date, { type: 'date', required: true }), field('Note', 'note', x.note)], (v) => v);
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/* A date that can be a full day, only a month, or only a year. */
+const whenFields = (at = '', label = 'When, year', none = false) => {
+  const [y = '', m = '', d = ''] = at.split('-'), first = +nowT().day.slice(0, 4), years = [...new Set([...Array.from({ length: 11 }, (_, i) => String(first + i)), y])].filter(Boolean).sort();
+  return h('div', { cls: 'three' }, choose(label, 'y', y || (none ? '' : String(first)), [...(none ? [['', 'No date']] : []), ...years.map((v) => [v, v])]), choose('Month', 'm', m, [['', 'Any time'], ...MONTHS.map((n, i) => [String(i + 1).padStart(2, '0'), n])]), field('Day, if you know it', 'd', d ? +d : '', { ...NUM, step: 1, min: 1, max: 31, placeholder: 'Any' }));
+};
+const whenValue = ({ y, m, d }) => (!y ? '' : !m ? y : !Number(d) ? `${y}-${m}` : `${y}-${m}-${String(Math.min(Number(d), new Date(Date.UTC(+y, +m, 0)).getUTCDate())).padStart(2, '0')}`);
+const dateSheet = (x = {}) => listSheet('milestones', x, x.title || 'Add a date', [field('What happens', 'title', x.title, { required: true }), whenFields(x.date), field('Note', 'note', x.note)], (v) => ({ title: v.title, date: whenValue(v), note: v.note }));
 const projectSheet = (x = {}) => {
-  const [y = '', m = '', d = ''] = (x.by || '').split('-'), first = +nowT().day.slice(0, 4), years = [...new Set([...Array.from({ length: 11 }, (_, i) => String(first + i)), y])].filter(Boolean).sort();
   return listSheet('projects', x, x.title || 'Something to work on', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, field('Part of', 'area', x.area, { required: true }), choose('Where it stands', 'status', x.status || 'todo', Object.entries(STAT))),
-    h('div', { cls: 'three' }, choose('Done by, year', 'y', y, [['', 'No date'], ...years.map((v) => [v, v])]), choose('Month', 'm', m, [['', 'Any time'], ...MONTHS.map((n, i) => [String(i + 1).padStart(2, '0'), n])]), field('Day', 'd', d ? +d : '', { ...NUM, step: 1, min: 1, max: 31, placeholder: 'Any' })),
+    whenFields(x.by, 'Done by, year', true),
     x.guess && h('p', { cls: 'soft' }, 'This date is a guess. Saving keeps it as yours.'),
     choose('Who does it', 'owner', x.owner || 'me', Object.entries({ ...OWNER, love: NAME('love') })), field('Next step', 'next', x.next)],
-  ({ y: yy, m: mm, d: dd, ...v }) => ({ ...v, guess: false, by: !yy ? '' : !mm ? yy : !Number(dd) ? `${yy}-${mm}` : `${yy}-${mm}-${String(Math.min(Number(dd), new Date(Date.UTC(+yy, +mm, 0)).getUTCDate())).padStart(2, '0')}` }));
+  ({ y, m, d, ...v }) => ({ ...v, guess: false, by: whenValue({ y, m, d }) }));
 };
 /* What he is working on, in date order: this month first, then the months and years ahead. */
 function workingOn() {
@@ -908,9 +917,18 @@ function openBlock(id) { if (!id || !settings()) return; const d = nowT().day, b
 addEventListener('pointerdown', () => A.arm(), { once: true });
 S.onChange(() => { if (settings() && !ticking) boot(); else render(); });
 if ('serviceWorker' in navigator) {
-  if (!S.canPreview || new URLSearchParams(location.search).has('sw')) navigator.serviceWorker.register('sw.js');
+  if (!S.canPreview || new URLSearchParams(location.search).has('sw')) navigator.serviceWorker.register('sw.js').then((r) => { const look = () => r.update().catch(() => {}); setInterval(look, 300000); document.addEventListener('visibilitychange', () => { if (!document.hidden) look(); }); });
+  /* A new version switches itself on, but never in the middle of something. */
+  let had = Boolean(navigator.serviceWorker.controller), touched = Date.now(), waiting = null;
+  for (const e of ['pointerdown', 'keydown']) addEventListener(e, () => { touched = Date.now(); }, { passive: true });
+  const busy = () => { const a = document.activeElement; return sheet.open || thinking || !$('alarm').hidden || !$('bedside').hidden || (/^(TEXTAREA|INPUT)$/.test(a?.tagName) && a.value) || (!document.hidden && Date.now() - touched < 15000); };
+  const swap = () => { if (busy()) return; clearInterval(waiting); sessionStorage.setItem('mii-updated', JSON.stringify({ tab, moneyView })); location.reload(); };
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had) { had = true; return; } waiting ||= setInterval(swap, 3000); });
   navigator.serviceWorker.addEventListener('message', (e) => openBlock(e.data?.open));
 }
 if (S.canPreview && localStorage.getItem('mgp:settings')) await S.startPreview(); else await S.start();
+const from = JSON.parse(sessionStorage.getItem('mii-updated') || 'null');
+if (from) { sessionStorage.removeItem('mii-updated'); if (TABS[from.tab]) tab = from.tab; if (from.moneyView) moneyView = from.moneyView; }
 boot();
+if (from) toast('Mii just updated itself');
 openBlock(new URLSearchParams(location.search).get('block'));
