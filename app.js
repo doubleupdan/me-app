@@ -6,6 +6,7 @@ import { didOn, readDay, record, settle, stopOpen, unsettle } from './did.js';
 import { readChange } from './change.js';
 import { addMonth, billCost, billTaken, byDate, dateIn, stillAhead, loanTaken, payState, tidy, slices, splitWeek, bookOf } from './tasks.js';
 import { spending, periodOf, periods, breakdown } from './history.js';
+import { patterns, tips, reasons } from './patterns.js';
 import { web, homeOf, groupsOf, circleNames, links } from './web.js';
 
 /* ---------- small helpers ---------- */
@@ -229,16 +230,19 @@ function checkSheet(day, text, { items, left }) {
   const word = { skip: 'Didn’t do', done: 'Done', did: 'What you did', add: 'Add to today', keep: 'Already there', stop: 'Finished' };
   const row = (x, i) => h('div', { cls: 'chg' }, h('label', { cls: 'row' }, h('input', { type: 'checkbox', name: `on-${i}`, checked: true }), h('span', { cls: 'grow' }, h('strong', {}, x.title), h('span', { cls: 'soft', style: 'display:block' }, [word[x.type], x.back ? 'Yesterday' : '', x.note, x.type === 'keep' && `Since ${clock(x.s)}`, x.guess && 'The time is a guess, fix it here'].filter(Boolean).join('. ')))),
     (x.type === 'did' || x.type === 'add') && h('div', { cls: 'two' }, field('Starts', `s-${i}`, P.toHM(x.s), { type: 'time', required: true }), field(x.type === 'did' ? 'Ended, blank if still going' : 'Ends', `e-${i}`, x.e == null ? '' : P.toHM(x.e), { type: 'time', required: x.type === 'add' })));
-  openSheet('Is this right?', [h('p', { cls: 'soft' }, 'Uncheck anything that is wrong.'), h('div', { cls: 'stack' }, items.map(row)), left.length > 0 && h('p', { cls: 'soft' }, `Not used: ${left.join('; ')}.`)],
+  openSheet('Is this right?', [h('p', { cls: 'soft' }, 'Uncheck anything that is wrong.'), h('div', { cls: 'stack' }, items.map(row)), left.length > 0 && h('p', { cls: 'soft' }, `Not used: ${left.join('; ')}.`), items.some((x) => x.type === 'skip') && choose('What got in the way? Only if you want to say', 'why', '', [['', 'Skip this'], ...WHY.map((x) => [x, x])])],
     h('button', { cls: 'btn', type: 'button', onclick: () => changeSheet(day, text) }, 'Back'),
     (v) => {
       const picked = items.map((x, i) => { if (!v[`on-${i}`]) return null; if (!v[`s-${i}`]) return x; const s = P.toMin(v[`s-${i}`]), e = v[`e-${i}`] ? P.toMin(v[`e-${i}`]) : null; return { ...x, s, e: e == null ? null : e <= s ? e + 1440 : e }; }).filter((x) => x && x.type !== 'keep');
-      if (picked.length) { applyChange(day, picked); toast('Your day is updated'); } else toast('Nothing changed');
+      if (picked.length) { applyChange(day, picked, { text, why: v.why || '' }); toast('Your day is updated'); } else toast('Nothing changed');
     });
 }
-function applyChange(day, items) {
+const WHY = ['Kept working on something else', 'Tired or needed rest', 'Family needed me', 'Ran out of time', 'Did not feel like it', 'Something came up', 'Changed my mind'];
+const NO_LOG = { items: [] };
+function applyChange(day, items, { text = '', why = '' } = {}) {
+  const logId = uid(); S.update('changes', NO_LOG, (d) => { d.items.push({ id: logId, day, at: nowT().min, on: nowT().day, text, why, items: items.map(({ type, title, kind, s, e, note, back }) => ({ type, title, kind, s, e, note, back })) }); });
   const before = {}, undo = [], mark = (id, st) => editDay(day, (d) => { if (!(id in before)) before[id] = structuredClone(d.status?.[id] ?? null); d.status = { ...d.status, [id]: st(d.status?.[id]) }; });
-  for (const x of items.filter((y) => y.type === 'skip')) mark(x.block, () => ({ s: 'skip', at: null }));
+  for (const x of items.filter((y) => y.type === 'skip')) mark(x.block, () => ({ s: 'skip', at: null, ...(x.moved && { moved: true }), ...(x.note && { note: x.note }) }));
   for (const x of items.filter((y) => y.type === 'done')) mark(x.block, (o) => ({ ...(o?.s === 'done' ? o : { s: 'done', at: null }), ...(x.note && { note: x.note }) }));
   if (items.some((x) => x.type === 'stop')) { const o = endDid(); if (o) undo.push(() => editDay(o.day, (d) => { unsettle(d, o.id); d.did.find((y) => y.id === o.id).e = null; })); }
   /* Finished things first, so the one still going on stays open. */
@@ -255,9 +259,30 @@ function applyChange(day, items) {
     editDay(day, (d) => { if (!d.blocks || d.blocksType !== type) { d.blocks = structuredClone(templates()[type].blocks); d.blocksType = type; } d.blocks.push({ id, title: x.title, kind: x.kind, alarm: 'nag', t: P.toHM(x.s), e: P.toHM(x.e) }); });
     undo.push(() => editDay(day, (d) => { const b = d.blocks.find((y) => y.id === id); if (b) b.del = true; }));
   }
+  undo.push(() => S.update('changes', NO_LOG, (d) => { const x = d.items.find((y) => y.id === logId); if (x) x.del = true; }));
   lastChange = { day, undo: () => { for (const f of undo.reverse()) f(); editDay(day, (d) => { for (const [id, st] of Object.entries(before)) d.status[id] = st; }); lastChange = null; render(); toast('Taken back'); } };
 }
 
+/* Planned against real, over the last four weeks. */
+let allPatterns = false;
+function patternsPart() {
+  const n = nowT(), days = lastDays(28).map((d) => ({ day: d, doc: dayDoc(d), blocks: plan(d).blocks, min: d === n.day ? n.min : 1440 })), usual = new Set(Object.values(templates()).flatMap((t) => t.blocks.map((b) => b.id))), p = patterns(days, usual), log = HAVE(S.get('changes', NO_LOG).items).slice().reverse(), why = reasons(log), told = tips(p.list), shown = allPatterns ? p.list : p.list.filter((r) => r.skipped || r.quiet || r.moved).slice(0, 5);
+  const word = { skip: 'Didn’t do', done: 'Did', did: 'Did', add: 'Added', stop: 'Finished' };
+  const said = (c) => c.items.map((x) => `${x.moved || /^Moved/.test(x.note || '') ? 'Moved' : word[x.type]}: ${x.title}${x.s != null ? ` at ${clock(x.s % 1440)}` : /^Moved/.test(x.note || '') ? x.note.slice(5) : ''}`).join(', ');
+  return fold('patterns', 'Your patterns', [
+    h('p', { cls: 'soft' }, p.days < 3 ? `${p.days} ${p.days === 1 ? 'day' : 'days'} logged so far. Mii starts pointing out habits after 3, and gets better with every day you log.` : `From the last ${p.days} days you logged.${p.closed ? ` Your energy averages ${p.energy.toFixed(1)} of 5.` : ''}`),
+    told.length > 0 && h('div', { cls: 'list' }, told.map((x) => h('p', {}, x))),
+    shown.length > 0 && h('div', { cls: 'list' }, shown.map((r) => h('div', { cls: 'item' }, h('span', { cls: 'top' }, h('span', {}, r.title), h('span', { cls: 'num soft' }, `${r.kept} of ${r.planned} kept`)), meter(r.kept, r.planned, r.kind), h('span', { cls: 'soft' }, [r.skipped && `Skipped ${r.skipped}`, r.moved && `moved ${r.moved}`, r.quiet && `${r.quiet} with no answer`, r.instead && `usually ${r.instead} instead`].filter(Boolean).join(', ') || 'Never missed')))),
+    p.list.length > shown.length || allPatterns ? h('button', { cls: 'btn plain', type: 'button', onclick: () => { allPatterns = !allPatterns; render(); } }, allPatterns ? 'Show less' : `See all ${p.list.length}`) : null,
+    why.length > 0 && h('p', { cls: 'soft' }, `What got in the way: ${why.map(([k, c]) => `${k.toLowerCase()} (${c})`).join(', ')}.`),
+    log.length > 0 && fold('changelog', `Changes of plans, ${log.length}`, h('div', { cls: 'list' }, log.slice(0, 20).map((c) => h('div', { cls: 'item' }, h('span', { cls: 'soft num' }, `${dateText(c.day, { weekday: 'short', month: 'short', day: 'numeric' })}, ${clock(c.at)}${c.why ? `. ${c.why}` : ''}`), c.text && h('span', {}, `“${c.text}”`), h('span', { cls: c.text ? 'soft' : '' }, said(c))))), { shut: true, small: true })]);
+}
+/* The end of the day in three answers. It sits near the top, and shows what he said once it is done. */
+function closePart(day, min) {
+  const c = dayDoc(day).checkin, late = min >= 1140;
+  if (c) return h('button', { cls: 'close done', type: 'button', onclick: () => closeOutSheet(day) }, h('strong', {}, `Day closed, energy ${c.energy} of 5`), c.win && h('span', {}, `Win: ${c.win}`), c.miss && h('span', {}, `Miss: ${c.miss}`), h('span', { cls: 'soft' }, 'Tap to change it'));
+  return h('section', { cls: `close ${late ? 'late' : ''}` }, h('h2', {}, 'Close out the day'), h('p', { cls: 'soft' }, late ? 'Your energy, one win, and one miss. It takes a minute and feeds your patterns.' : 'Do this before bed: your energy, one win, and one miss.'), h('button', { cls: `btn ${late ? 'main' : ''}`, type: 'button', onclick: () => closeOutSheet(day) }, late ? 'Close out the day' : 'Do it now'));
+}
 function closeOutSheet(day) {
   const c = dayDoc(day).checkin || {};
   openSheet('Close out the day', [
@@ -365,13 +390,13 @@ function today() {
 
   const due = careDue().filter((c) => c.left !== null && c.left <= 2), reach = peopleDue().filter((c) => c.left !== null && c.left <= 0), pay = payDue();
   return h('div', { cls: 'split' },
-    h('div', { cls: 'cols' }, head, card, numbers,
+    h('div', { cls: 'cols' }, head, isToday && n.min >= 1140 && closePart(day, n.min), card, numbers, isToday && n.min < 1140 && closePart(day, n.min), !isToday && doc.checkin && closePart(day, 0),
       isToday && due.length > 0 && fold('dog', `${NAME('dog')} needs, ${due.length}`, h('div', { cls: 'list' }, due.map((c) => careRow(c)))),
       isToday && reach.length > 0 && fold('reach', `People to reach, ${reach.length}`, h('div', { cls: 'list' }, reach.map((c) => careRow(c, c.pid, c.who)))),
       isToday && pay.length > 0 && fold('due', `Money due, ${pay.length}`, h('div', { cls: 'list' }, pay)),
       isToday && taskList(),
       isToday && datesPart(),
-      isToday && h('div', { cls: 'row wrap' }, h('button', { cls: 'btn', type: 'button', onclick: () => bedside(true) }, 'Bedside alarm'), !dayDoc(day).checkin && n.min > 1140 && h('button', { cls: 'btn', type: 'button', onclick: () => closeOutSheet(day) }, 'Close out the day'))),
+      isToday && patternsPart()),
     h('section', { cls: 'stack' },
       h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, templates()[f.type]?.name || 'Your day'), h('span', { cls: 'soft num' }, sc.of ? `${sc.done} of ${sc.of} kept` : '')),
       switches, line, h('button', { cls: 'btn', type: 'button', onclick: () => blockSheet(day, null, f.type) }, 'Add something'), day <= n.day && h('button', { cls: 'btn', type: 'button', onclick: () => didSheet(day) }, 'Add what you did'), isToday && h('button', { cls: 'btn', type: 'button', onclick: () => changeSheet(day) }, 'Change of plans'), isToday && lastChange?.day === day && h('button', { cls: 'btn plain', type: 'button', onclick: () => lastChange.undo() }, 'Undo that change')));
@@ -380,7 +405,7 @@ function today() {
 function nowCard(day, { block: b, when }, min) {
   const s = b.st && b.st.s, len = b.end - b.start;
   const long = len >= 45 && b.kind !== 'sleep';
-  const next = when === 'next';
+  const next = when === 'next', far = next && b.start - min > 30;
   return h('section', { cls: 'now', c: b.kind },
     h('p', { cls: 'soft num' }, next ? `Next, in ${span(b.start - min)}` : `${clock(b.start)} to ${clock(b.end)}, ${span(b.end - min)} left`),
     h('p', { cls: 'big' }, b.title),
@@ -389,7 +414,7 @@ function nowCard(day, { block: b, when }, min) {
     h('div', { cls: 'row wrap' },
       long && s !== 'start'
         ? h('button', { cls: 'btn main', type: 'button', onclick: () => { check(day, b.id, 'start'); toast('Go.'); } }, next ? 'Start early' : 'Start')
-        : h('button', { cls: 'btn main', type: 'button', onclick: () => finish(day, b) }, b.ask ? 'Answer' : b.id === 'wake' ? 'I’m up' : 'Done'),
+        : h('button', { cls: far ? 'btn' : 'btn main', type: 'button', onclick: () => finish(day, b) }, b.ask ? 'Answer' : far ? 'Already did it' : b.id === 'wake' ? 'I’m up' : 'Done'),
       !next && s !== 'start' && h('button', { cls: 'btn', type: 'button', onclick: () => { check(day, b.id, 'snooze', { until: min + 10 }); toast('I’ll ask again in 10 minutes'); } }, 'In 10 min'),
       h('button', { cls: 'btn plain', type: 'button', onclick: () => check(day, b.id, 'skip') }, 'Skip')));
 }
@@ -990,7 +1015,9 @@ function bedside(on) {
   A.arm();
   const n = nowT(), wakeToday = plan(n.day).blocks.find((b) => b.alarm === 'wake' && b.start > n.min), wake = wakeToday || plan(P.addDays(n.day, 1)).blocks.find((b) => b.alarm === 'wake');
   const status = h('p', {}, '');
-  el.replaceChildren(h('div', { cls: 'clock' }, clock(n.min).replace(/ .M/, '')), h('p', {}, wake ? `Alarm at ${clock(wake.start)}` : 'No wake-up alarm on the next day'), status, h('button', { cls: 'btn', type: 'button', onclick: () => bedside(false) }, 'Turn off'));
+  el.replaceChildren(h('div', { cls: 'clock' }, clock(n.min).replace(/ .M/, '')), h('p', {}, wake ? `Alarm at ${clock(wake.start)}` : 'No wake-up alarm on the next day'), status,
+    h('div', { cls: 'row wrap' }, wake && h('button', { cls: 'btn', type: 'button', onclick: () => { const on = wakeToday ? n.day : P.addDays(n.day, 1); blockSheet(on, wake, plan(on).facts.type); sheet.addEventListener('close', () => { if (!el.hidden) bedside(true); }, { once: true }); } }, 'Change the time'), h('button', { cls: 'btn', type: 'button', onclick: () => bedside(false) }, 'Close')));
+  el.querySelector('.btn:last-child').focus();
   el.hidden = false;
   A.keepAwake(true).then((ok) => { status.textContent = ok ? 'Leave this open, plugged in, volume up.' : 'This device will not keep the screen on, so use your phone’s own alarm too.'; });
 }
@@ -1009,13 +1036,14 @@ const TABS = {
   goals: ['Goals', goalsTab, 'M6 21V4M6 4h11l-2.5 4L17 12H6'],
   family: ['Family', familyTab, 'M12 3a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5zM12 8v4M5 16v-4h14v4M5 16a2.200 2.200 0 1 0 0 4.400 2.200 2.200 0 0 0 0-4.400zM19 16a2.200 2.200 0 1 0 0 4.400 2.200 2.200 0 0 0 0-4.400z'],
   talk: ['Maghbu', talkTab, CHAT_ICON],
+  alarm: ['Alarm', null, 'M12 6a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM12 9.500v4l2.500 1.500M3.500 6.500l3-3M20.500 6.500l-3-3'],
 };
 let tab = 'today';
 function drawNav() {
   $('nav').replaceChildren(...Object.entries(TABS).map(([id, [label, , d]]) => {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); path.setAttribute('d', d); svg.append(path);
-    return h('button', { type: 'button', 'aria-current': tab === id ? 'page' : null, onclick: () => { tab = id; dayShown = null; person = null; scrollTo(0, 0); render(); } }, svg, label);
+    return h('button', { type: 'button', 'aria-current': tab === id ? 'page' : null, onclick: () => { if (id === 'alarm') { bedside(true); return; } tab = id; dayShown = null; person = null; scrollTo(0, 0); render(); } }, svg, label);
   }));
 }
 function gate() {
@@ -1066,7 +1094,7 @@ if ('serviceWorker' in navigator) {
 }
 if (S.canPreview && localStorage.getItem('mgp:settings')) await S.startPreview(); else await S.start();
 const from = JSON.parse(sessionStorage.getItem('mii-updated') || 'null');
-if (from) { sessionStorage.removeItem('mii-updated'); if (TABS[from.tab]) tab = from.tab; if (from.moneyView) moneyView = from.moneyView; }
+if (from) { sessionStorage.removeItem('mii-updated'); if (TABS[from.tab]?.[1]) tab = from.tab; if (from.moneyView) moneyView = from.moneyView; }
 boot();
 if (from) toast('Mii just updated itself');
 openBlock(new URLSearchParams(location.search).get('block'));

@@ -12,14 +12,16 @@ function apart(t, list) {
   }
   return [t];
 }
+const BED = /\b(?:go(?:ing)?|head(?:ing)?|get(?:ting)?) (?:back )?(?:to|in) (?:bed|sleep)\b/, DO = /^(?:take|walk|call|go|eat|feed|code|trade|drive|let|get)\b/;
+const timeOf = (s) => { const h = Math.floor((s % 1440) / 60); return `${h % 12 || 12}:${String(s % 60).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
 export function clauses(text, list = kinds()) {
-  return clean(text).split(new RegExp(`[.;!]| , |\\b(?:but|because|cause|though|so|and then|then)\\b|\\band(?= (?:(?:also|now) )?${MY}\\b)`)).flatMap((t) => apart(t, list)).map((t) => t.replace(/^[\s,]+|[\s,]+$/g, '')).filter(Boolean);
+  return clean(text).split(new RegExp(`[.;!]| , |\\b(?:but|because|cause|though|so|and then|then)\\b|\\band(?= (?:(?:also|now) )?${MY}\\b| (?:at|then|go) )`)).flatMap((t) => apart(t, list)).map((t) => t.replace(/^[\s,]+|[\s,]+$/g, '')).filter(Boolean);
 }
 /* Returns { items, left }. `left` holds the parts that were not understood, so he can see them. */
 export function readChange(text, { min, names = {}, blocks = [], did = [] }) {
   const list = kinds(names), items = [], left = [], notes = [], dog = names.dog || 'the dog';
   const past = (kind) => blocks.filter((b) => b.kind === kind && !b.ask && b.start <= min), has = (type, kind) => items.find((x) => x.type === type && x.kind === kind);
-  let last = '', out = false;
+  let last = '', out = false, ahead = null;
   const done = (kind, title) => {
     if (has('done', kind)) return;
     const near = blocks.filter((b) => b.kind === kind && !b.ask && b.start <= min + 60), b = near.filter((x) => !x.st || x.st.s === 'start' || x.st.s === 'snooze').filter((x) => x.end >= min - 180).pop() || near.filter((x) => x.st?.s !== 'skip').pop();
@@ -29,11 +31,18 @@ export function readChange(text, { min, names = {}, blocks = [], did = [] }) {
     const hit = list.find((k) => k.re.test(t)), body = /\b(?:poop|pooped|pee|peed|fed|feed)\b/.test(t), her = /\b(?:she|she's|he|he's|her|him)\b/.test(t);
     const isDog = body || hit?.kind === 'dog' || (her && last === 'dog' && !hit), kind = isDog ? 'dog' : hit?.kind;
     if (/\b(?:closed out|close out|i said|i put|i want to|i wanted|i'd want)\b/.test(t) || /\?/.test(t)) { left.push(t); continue; }
-    const next = t.match(NEXT);
+    const next = t.match(NEXT) || (ahead != null && DO.test(t) ? Object.assign([t, t], { index: 0 }) : null);
+    /* A new bedtime replaces the planned one. */
+    if (BED.test(t) && !NOT.test(t)) {
+      const at = t.match(new RegExp(`\\b(?:at|around|by) ${TIME}`)), s = (at && reads(at[1]).find((x) => x >= min)) ?? (at && /12|midnight/.test(at[1]) ? 1440 : ahead ?? Math.ceil((min + 20) / 15) * 15), was = blocks.find((b) => b.id === 'bed' && !b.st?.moved);
+      if (was && Math.abs(was.start - s) >= 10) items.push({ type: 'skip', kind: 'sleep', block: was.id, title: was.title, moved: true, note: `Moved to ${timeOf(s)}` });
+      if (!was || Math.abs(was.start - s) >= 10) items.push({ type: 'add', kind: 'sleep', title: 'Go to bed', s, e: s + 15 });
+      ahead = s; last = 'sleep'; continue;
+    }
     if (next && !NOT.test(t.slice(0, next.index)) && (kind || tidyTitle(next[1]))) {
-      const at = next[1].match(new RegExp(`\\b(?:at|around|by) ${TIME}`)), later = at && reads(at[1]).find((x) => x >= min), s = later ?? Math.ceil((min + 20) / 15) * 15, again = /\bagain\b/.test(t);
+      const at = t.match(new RegExp(`\\b(?:at|around|by) ${TIME}`)), later = at && reads(at[1]).find((x) => x >= min), s = later ?? ahead ?? Math.ceil((min + 20) / 15) * 15, again = /\bagain\b/.test(t);
       const what = next[1].replace(new RegExp(`\\b(?:at|around|by) ${TIME}`), '').replace(/\b(?:later|soon|again|in a bit)\b/g, '').trim();
-      items.push({ type: 'add', kind: kind || 'self', title: isDog && /\b(?:out|walk)\b/.test(what) ? `Take ${dog} out${again ? ' again' : ''}` : kind && !isDog ? activity(what, list, names).title : tidyTitle(what), s, e: s + (isDog ? 15 : 30) });
+      items.push({ type: 'add', kind: kind || 'self', title: isDog && /\b(?:out|walk)\b/.test(what) ? `Take ${dog} out${again ? ' again' : ''}` : kind && !isDog ? activity(what, list, names).title : tidyTitle(what), s, e: s + (isDog ? 15 : 30) }); ahead = s + (isDog ? 15 : 30);
       if (kind) last = kind; continue;
     }
     if (isDog && body) {
