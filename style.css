@@ -146,6 +146,7 @@ input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--sun); flex
 .msg .btn.plain { display: block; padding-inline: 0; }
 .day .did strong { text-decoration: none; }
 .say { display: grid; gap: 10px; }
+.chg { display: grid; gap: 10px; padding-block: 12px; border-top: 1px solid var(--line); } .chg .row { align-items: flex-start; min-height: 44px; } .chg input[type=checkbox] { width: 22px; height: 22px; flex: none; margin-top: 2px; } .chg .grow { overflow-wrap: anywhere; }
 .say textarea { background: var(--card); min-height: 84px; resize: vertical; }
 
 #alarm { position: fixed; inset: 0; z-index: 20; display: grid; align-content: center; justify-items: center; text-align: center; gap: 18px; padding: 32px 24px; background: linear-gradient(#1c1b33, #4b3b72 58%, #e9815b); color: #fff6e8; }

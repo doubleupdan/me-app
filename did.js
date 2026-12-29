@@ -2,12 +2,12 @@
    and works out what each one does to the plan. Pure functions, no browser needed. */
 const N = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, half: 0.5, a: 1, an: 1 };
 const NUMS = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve';
-const TIME = `(noon|midnight|(?:\\d{1,2}(?::[0-5]\\d)?|${NUMS})(?: ?(?:am|pm|o'clock))?)(?![\\d:%])`;
-const clean = (t) => t.toLowerCase().replace(/[’‘]/g, "'").replace(/\b([ap])\s?\.?\s?m\b\.?/g, '$1m').replace(/(\d{1,2})[.](\d{2})(?= ?[ap]m)/g, '$1:$2')
+export const TIME = `(noon|midnight|(?:\\d{1,2}(?::[0-5]\\d)?|${NUMS})(?: ?(?:am|pm|o'clock))?)(?![\\d:%])`;
+export const clean = (t) => t.toLowerCase().replace(/[’‘]/g, "'").replace(/\b([ap])\s?\.?\s?m\b\.?/g, '$1m').replace(/(\d{1,2})[.](\d{2})(?= ?[ap]m)/g, '$1:$2')
   .replace(/\b(i want to say|i wanna say|i think|i guess|i'd say|you know what i mean|you know|literally|basically|probably|maybe|around|about(?= (?:\d|noon|midnight|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve))|roughly|approximately|like|um|uh)\b/g, ' ').replace(/,/g, ' , ').replace(/\s+/g, ' ').replace(/(?:, )+(?=\d|noon|midnight|to |until |till )/g, '').trim();
 
 /* Every way a spoken time can be read, in minutes. */
-function reads(t) {
+export function reads(t) {
   if (t === 'noon') return [720]; if (t === 'midnight') return [0];
   const m = t.match(/^(\d{1,2}|[a-z]+)(?::(\d\d))? ?(am|pm)?/), hr = N[m[1]] ?? Number(m[1]), min = Number(m[2] || 0);
   if (!(hr >= 0 && hr < 24)) return [];
@@ -21,17 +21,17 @@ function pair(a, b, now) {
   return all.sort((x, y) => x.cost - y.cost)[0];
 }
 const esc = (t) => t.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-function kinds(names = {}) {
+export function kinds(names = {}) {
   const who = (k) => (names[k] ? `|${esc(names[k])}` : '');
   return [['Nap', 'sleep', 'nap|napped|napping'], ['Sleep', 'sleep', 'sleep|slept|sleeping|asleep|passed out'], ['Lyft', 'lyft', 'lyft|lift|lyfts|drove|driving|drive'],
     ['Dog', 'dog', `(?:the )?dog(?: park)?${who('dog')}`], ['Love', 'love', `my (?:girlfriend|wife|fiancee)${names.love ? `|${esc(names.love)}` : ''}`], ['Bro', 'bro', `my brother${who('bro')}`],
     ['Trade', 'trade', 'trade|traded|trading'], ['Code', 'code', 'code|coded|coding|programming'], ['Workout', 'self', 'gym|workout|worked out|working out'], ['Ate', 'self', 'ate|eating|lunch|dinner|breakfast']].map(([title, kind, re]) => ({ title, kind, re: new RegExp(`\\b(?:${re})\\b`) }));
 }
-const tidyTitle = (t) => {
+export const tidyTitle = (t) => {
   const x = t.replace(/^(?:[\s,.;-]|\b(?:and|then|so|oh|okay|ok|yeah|well|hey|maghbu|today|yesterday|this morning|last night|this afternoon|after that|also|i|i'm|was|were|am|had|did|just|went|took|been|spent|time|a|an|the|fat|big|long|quick|from|at|for|it|that)\b)+/g, '').replace(/(?:[\s,.;-]|\b(?:from|at|for|today|yesterday|this morning|last night|this afternoon|and|then|i|was|it|the)\b)+$/g, '').trim();
   return t && x ? (x[0].toUpperCase() + x.slice(1)).slice(0, 60) : '';
 };
-function activity(t, list, names) {
+export function activity(t, list, names) {
   const hit = list.find((k) => k.re.test(t)); if (!hit) return { title: tidyTitle(t), kind: 'self', known: false };
   let title = hit.title;
   if (['dog', 'love', 'bro'].includes(hit.kind)) { title = tidyTitle(t); const n = names[hit.kind]; if (n) title = title.replace(new RegExp(esc(n), 'i'), n); }

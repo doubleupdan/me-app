@@ -3,6 +3,7 @@ import * as S from './store.js';
 import * as A from './alarm.js';
 import * as B from './bank.js';
 import { didOn, readDay, record, settle, stopOpen, unsettle } from './did.js';
+import { readChange } from './change.js';
 import { billTimes, byDate, loanTaken, payState, tidy, slices, bookOf } from './tasks.js';
 
 /* ---------- small helpers ---------- */
@@ -190,6 +191,69 @@ function noteDay(text) {
   return { reply: `Updated your day:\n${put.map((x) => `${x.title}, ${didTime(x)}${x.day === n.day ? '' : ', ' + on(x.day)}`).join('\n')}${skipped.length ? `\nMarked as skipped: ${skipped.join(', ')}` : ''}${put.some((x) => x.e == null) ? '\nTell me “I’m done” when it ends.' : ''}`, undo: () => put.forEach((x) => dropDid(x.day, x.id)) };
 }
 
+/* ---------- change of plans: he talks, checks what was understood, then saves ---------- */
+let lastChange = null;
+const Hear = window.SpeechRecognition || window.webkitSpeechRecognition;
+function micButton(box, say) {
+  if (!Hear) return null;
+  let r = null, base = '';
+  const word = (t) => { btn.textContent = t; btn.setAttribute('aria-pressed', String(Boolean(r))); };
+  const stop = () => { const x = r; r = null; x?.stop(); word('Talk'); };
+  const btn = h('button', { cls: 'btn', type: 'button', 'aria-pressed': 'false', onclick: () => {
+    if (r) { stop(); return; }
+    r = new Hear(); r.lang = 'en-US'; r.continuous = true; r.interimResults = true; base = box.value.trim(); const mine = r;
+    r.onresult = (e) => { if (!box.isConnected) return; box.value = [base, [...e.results].map((x) => x[0].transcript.trim()).join(' ')].filter(Boolean).join(' '); };
+    r.onerror = (e) => { if (e.error !== 'aborted') say(e.error === 'not-allowed' || e.error === 'service-not-allowed' ? 'The microphone is blocked. Allow it for Mii in the browser, or type it.' : e.error === 'no-speech' ? 'I did not hear anything. Tap Talk and try again.' : 'Voice did not work just now. Type it, or use the microphone on your keyboard.'); };
+    r.onend = () => { if (r === mine) { r = null; word('Talk'); } };
+    try { r.start(); say('Listening. Tap Stop when you are finished.'); word('Stop'); } catch { stop(); say('Voice did not start. Type it instead.'); }
+  } }, 'Talk');
+  sheet.addEventListener('close', stop, { once: true });
+  return { btn, stop };
+}
+function changeSheet(day, text = '') {
+  const box = h('textarea', { name: 'text', rows: 5, value: text, required: true, 'aria-label': 'What changed', placeholder: `Didn’t drive, still coding. Walked ${NAME('dog')} and she’s been fed.` });
+  const line = h('p', { cls: 'soft', role: 'status' }, Hear ? 'Tap Talk and say what really happened, or type it. Your browser’s voice service turns it into text.' : 'Say it with the microphone on your keyboard, or type it.');
+  const mic = micButton(box, (t) => { line.textContent = t; });
+  openSheet('Change of plans', [line, h('div', { cls: 'say' }, box)], mic?.btn, (v) => {
+    mic?.stop(); const n = nowT(), got = readChange(v.text, { min: n.min, names: settings().names, blocks: plan(day).blocks, did: didOn(dayDoc(day)) });
+    if (!got.items.length) { line.textContent = 'I could not tell what changed. Try naming the thing, like “didn’t drive” or “walked the dog at 8”.'; return false; }
+    checkSheet(day, v.text, got); return false;
+  }, 'Next');
+  box.focus();
+}
+function checkSheet(day, text, { items, left }) {
+  const word = { skip: 'Didn’t do', done: 'Done', did: 'What you did', add: 'Add to today', keep: 'Already there', stop: 'Finished' };
+  const row = (x, i) => h('div', { cls: 'chg' }, h('label', { cls: 'row' }, h('input', { type: 'checkbox', name: `on-${i}`, checked: true }), h('span', { cls: 'grow' }, h('strong', {}, x.title), h('span', { cls: 'soft', style: 'display:block' }, [word[x.type], x.back ? 'Yesterday' : '', x.note, x.type === 'keep' && `Since ${clock(x.s)}`, x.guess && 'The time is a guess, fix it here'].filter(Boolean).join('. ')))),
+    (x.type === 'did' || x.type === 'add') && h('div', { cls: 'two' }, field('Starts', `s-${i}`, P.toHM(x.s), { type: 'time', required: true }), field(x.type === 'did' ? 'Ended, blank if still going' : 'Ends', `e-${i}`, x.e == null ? '' : P.toHM(x.e), { type: 'time', required: x.type === 'add' })));
+  openSheet('Is this right?', [h('p', { cls: 'soft' }, 'Uncheck anything that is wrong.'), h('div', { cls: 'stack' }, items.map(row)), left.length > 0 && h('p', { cls: 'soft' }, `Not used: ${left.join('; ')}.`)],
+    h('button', { cls: 'btn', type: 'button', onclick: () => changeSheet(day, text) }, 'Back'),
+    (v) => {
+      const picked = items.map((x, i) => { if (!v[`on-${i}`]) return null; if (!v[`s-${i}`]) return x; const s = P.toMin(v[`s-${i}`]), e = v[`e-${i}`] ? P.toMin(v[`e-${i}`]) : null; return { ...x, s, e: e == null ? null : e <= s ? e + 1440 : e }; }).filter((x) => x && x.type !== 'keep');
+      if (picked.length) { applyChange(day, picked); toast('Your day is updated'); } else toast('Nothing changed');
+    });
+}
+function applyChange(day, items) {
+  const before = {}, undo = [], mark = (id, st) => editDay(day, (d) => { if (!(id in before)) before[id] = structuredClone(d.status?.[id] ?? null); d.status = { ...d.status, [id]: st(d.status?.[id]) }; });
+  for (const x of items.filter((y) => y.type === 'skip')) mark(x.block, () => ({ s: 'skip', at: null }));
+  for (const x of items.filter((y) => y.type === 'done')) mark(x.block, (o) => ({ ...(o?.s === 'done' ? o : { s: 'done', at: null }), ...(x.note && { note: x.note }) }));
+  if (items.some((x) => x.type === 'stop')) { const o = endDid(); if (o) undo.push(() => editDay(o.day, (d) => { unsettle(d, o.id); d.did.find((y) => y.id === o.id).e = null; })); }
+  /* Finished things first, so the one still going on stays open. */
+  for (const x of items.filter((y) => y.type === 'did').sort((a, b) => (a.e == null) - (b.e == null))) {
+    const on = P.addDays(day, -(x.back || 0)), open = x.e == null ? didOn(dayDoc(on)).filter((y) => y.e == null && y.s <= x.s).map((y) => y.id) : [], keep = x.e == null ? [] : didOn(dayDoc(on)).filter((y) => y.e == null).map((y) => y.id);
+    const made = addDid(on, x);
+    /* A short thing in the middle does not end what he is still doing. */
+    if (keep.length) editDay(on, (d) => { for (const y of d.did) if (keep.includes(y.id)) { unsettle(d, y.id); y.e = null; } });
+    if (x.note) editDay(on, (d) => { d.did.find((y) => y.id === made.id).note = x.note; });
+    undo.push(() => { dropDid(on, made.id); editDay(on, (d) => { for (const y of d.did) if (open.includes(y.id)) { unsettle(d, y.id); y.e = null; } }); });
+  }
+  for (const x of items.filter((y) => y.type === 'add')) {
+    const id = uid(), type = plan(day).facts.type;
+    editDay(day, (d) => { if (!d.blocks || d.blocksType !== type) { d.blocks = structuredClone(templates()[type].blocks); d.blocksType = type; } d.blocks.push({ id, title: x.title, kind: x.kind, alarm: 'nag', t: P.toHM(x.s), e: P.toHM(x.e) }); });
+    undo.push(() => editDay(day, (d) => { const b = d.blocks.find((y) => y.id === id); if (b) b.del = true; }));
+  }
+  lastChange = { day, undo: () => { for (const f of undo.reverse()) f(); editDay(day, (d) => { for (const [id, st] of Object.entries(before)) d.status[id] = st; }); lastChange = null; render(); toast('Taken back'); } };
+}
+
 function closeOutSheet(day) {
   const c = dayDoc(day).checkin || {};
   openSheet('Close out the day', [
@@ -282,14 +346,14 @@ function today() {
 
   const sleep = P.sleepBefore(p, plan(P.addDays(day, 1)));
   const did = didOn(doc), byDid = (b) => b.st?.by && did.find((x) => x.id === b.st.by);
-  const didRow = (x) => { const going = x.e == null && isToday; return h('li', { cls: `done did ${going ? 'is-now' : ''}`, c: x.kind }, h('time', {}, clock(x.s).replace(' ', '\u00a0')), h('span', { cls: 'tick', 'aria-hidden': 'true' }, h('span', { cls: 'dot' })), h('button', { type: 'button', onclick: () => didSheet(day, x) }, h('strong', {}, x.title), h('span', { cls: 'tag num' }, x.e == null ? 'What you did · Still going' : `What you did · ${didTime(x)} · ${span(x.e - x.s)}`))); };
+  const didRow = (x) => { const going = x.e == null && isToday; return h('li', { cls: `done did ${going ? 'is-now' : ''}`, c: x.kind }, h('time', {}, clock(x.s).replace(' ', '\u00a0')), h('span', { cls: 'tick', 'aria-hidden': 'true' }, h('span', { cls: 'dot' })), h('button', { type: 'button', onclick: () => didSheet(day, x) }, h('strong', {}, x.title), h('span', { cls: 'tag num' }, x.e == null ? 'What you did · Still going' : `What you did · ${didTime(x)} · ${span(x.e - x.s)}${x.note ? ` · ${x.note}` : ''}`))); };
   const rows = [...p.blocks.filter((b) => !(b.st?.s === 'done' && byDid(b))).map((b) => [b.start, b]), ...did.map((x) => [x.s, x, true])].sort((a, b) => a[0] - b[0]);
   const line = h('ol', { cls: 'day' }, rows.map(([, b, real]) => {
     if (real) return didRow(b);
     const s = b.st && b.st.s, live = isToday && b.start <= n.min && n.min < b.end && s !== 'done' && s !== 'skip';
     const missed = !s && b.end <= min;
     const word = { done: `Done${b.st && b.st.at != null ? ' at ' + clock(b.st.at) : ''}`, skip: byDid(b) ? `Skipped, ${byDid(b).title}` : 'Skipped', start: b.end <= min ? 'Started. Tap the circle if you finished' : 'In progress', snooze: 'Snoozed' }[s] || (missed ? 'No check-in' : live ? 'Now' : '');
-    const extra = [b.goal && `goal ${money(b.goal)}`, b.kind === 'sleep' && sleep && b.id === 'bed' && !f.night && `${span(sleep)} until the alarm`, b.optional && !b.ask && 'optional'].filter(Boolean).join(', ');
+    const extra = [b.st?.note, b.goal && `goal ${money(b.goal)}`, b.kind === 'sleep' && sleep && b.id === 'bed' && !f.night && `${span(sleep)} until the alarm`, b.optional && !b.ask && 'optional'].filter(Boolean).join(', ');
     return h('li', { cls: `${s === 'done' ? 'done' : s === 'skip' ? 'skip' : s === 'start' ? 'begun' : missed ? 'missed' : ''} ${live ? 'is-now' : ''}`, c: b.kind },
       h('time', {}, clock(b.start).replace(' ', ' ')), h('button', { cls: 'tick', type: 'button', disabled: day > n.day, 'aria-pressed': String(s === 'done'), 'aria-label': `${b.title}, done`, onclick: () => tickBlock(day, b) }, h('span', { cls: 'dot', 'aria-hidden': 'true' })),
       h('button', { type: 'button', onclick: () => (b.ask ? answer(day, b) : blockSheet(day, b, f.type)) }, h('strong', {}, b.title), h('span', { cls: 'tag num' }, [span(b.end - b.start), extra, word].filter(Boolean).join(' · '))));
@@ -306,7 +370,7 @@ function today() {
       isToday && h('div', { cls: 'row wrap' }, h('button', { cls: 'btn', type: 'button', onclick: () => bedside(true) }, 'Bedside alarm'), !dayDoc(day).checkin && n.min > 1140 && h('button', { cls: 'btn', type: 'button', onclick: () => closeOutSheet(day) }, 'Close out the day'))),
     h('section', { cls: 'stack' },
       h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, templates()[f.type]?.name || 'Your day'), h('span', { cls: 'soft num' }, sc.of ? `${sc.done} of ${sc.of} kept` : '')),
-      switches, line, h('button', { cls: 'btn', type: 'button', onclick: () => blockSheet(day, null, f.type) }, 'Add something'), day <= n.day && h('button', { cls: 'btn', type: 'button', onclick: () => didSheet(day) }, 'Add what you did')));
+      switches, line, h('button', { cls: 'btn', type: 'button', onclick: () => blockSheet(day, null, f.type) }, 'Add something'), day <= n.day && h('button', { cls: 'btn', type: 'button', onclick: () => didSheet(day) }, 'Add what you did'), isToday && h('button', { cls: 'btn', type: 'button', onclick: () => changeSheet(day) }, 'Change of plans'), isToday && lastChange?.day === day && h('button', { cls: 'btn plain', type: 'button', onclick: () => lastChange.undo() }, 'Undo that change')));
 }
 
 function nowCard(day, { block: b, when }, min) {
