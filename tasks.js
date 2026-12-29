@@ -76,3 +76,9 @@ export function slices(list) {
 }
 /* Which budget something is in. Until he picks one, pesos are the Philippines and dollars are America. */
 export const bookOf = (x) => x.book || (x.cur === 'PHP' ? 'ph' : 'us');
+/* What a weekly line is made of. Adding the first part keeps the old total, with the rest under "Everything else". */
+export function splitWeek(week, parts, added) {
+  const live = parts.filter((p) => !p.del), all = added ? [...parts, added] : [...parts], rest = added && !live.length ? Math.max(0, week - added.week) : 0;
+  if (rest) all.push({ id: added.id + '-rest', title: 'Everything else', week: rest });
+  const on = all.filter((p) => !p.del); return { parts: all, week: on.length ? on.reduce((n, p) => n + (p.week || 0), 0) : week };
+}

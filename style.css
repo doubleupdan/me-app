@@ -97,6 +97,8 @@ nav [aria-current] svg { color: var(--sun); }
 h3 .fold { font: 600 1rem/1.25 system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--soft); }
 .year .fold { font: 700 1.1rem/1.2 var(--head); color: var(--ink); }
 .chev { width: 9px; height: 9px; flex: none; margin: 0 3px; border: solid var(--soft); border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform .15s; } [aria-expanded='true'] > .chev { transform: translateY(-2px) rotate(45deg); }
+.chev.in { display: inline-block; margin: 0 11px 2px 2px; } .item[aria-expanded='true'] .chev { transform: translateY(-2px) rotate(45deg); }
+.inside { display: grid; gap: 10px; padding: 12px 14px; background: var(--sky); border-radius: 12px; } .inside .top { display: flex; justify-content: space-between; gap: 12px; } .inside .btn { justify-self: start; }
 .empty { color: var(--soft); padding: 14px; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th { font-weight: 500; color: var(--soft); font-size: .82rem; text-align: right; padding: 4px 6px; }

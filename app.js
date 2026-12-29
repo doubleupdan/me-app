@@ -4,7 +4,7 @@ import * as A from './alarm.js';
 import * as B from './bank.js';
 import { didOn, readDay, record, settle, stopOpen, unsettle } from './did.js';
 import { readChange } from './change.js';
-import { addMonth, billCost, billTaken, byDate, dateIn, stillAhead, loanTaken, payState, tidy, slices, bookOf } from './tasks.js';
+import { addMonth, billCost, billTaken, byDate, dateIn, stillAhead, loanTaken, payState, tidy, slices, splitWeek, bookOf } from './tasks.js';
 import { spending, periodOf, periods, breakdown } from './history.js';
 import { web, homeOf, groupsOf, circleNames, links } from './web.js';
 
@@ -535,7 +535,18 @@ const costFields = (x, name = 'Amount a month', value = x.amount) => h('div', { 
 const billSheet = (x = {}) => { const k = payState(x.paid, monthOf(nowT().day)).last; return listSheet('budget', x, x.title || 'Add a monthly bill', [field('Name', 'title', x.title, { required: true }), costFields(x), bookField(x), field('Day of the month it is due, if you know it', 'due', x.due, { ...NUM, min: 1, max: 31 }), choose('Are you paying it yet?', 'when', x.later ? 'later' : 'now', [['now', 'Yes, every month'], ['later', 'Not yet, it starts later']]), h('label', { cls: 'row' }, h('input', { type: 'checkbox', name: 'varies', checked: Boolean(x.varies), style: 'width:22px;height:22px' }), h('span', {}, 'The amount changes every month')), k && field(`What you really paid for ${monthName(k, { month: 'long' })}, if different`, 'cost', x.cost?.[k], { ...NUM, min: 0 }), field('Note', 'note', x.note)], (v) => ({ title: v.title, later: v.when === 'later', amount: Number(v.amount), cur: v.cur, ...bookPick(v), due: Number(v.due) || 0, note: v.note, varies: Boolean(v.varies), ...(k && { cost: { ...x.cost, [k]: v.cost === '' ? null : Number(v.cost) } }) }), 'bills'); };
 /* Everyday spending is counted per week, Sunday to Saturday. Entries from before that kept a monthly amount. */
 const weekly = (x) => x.week ?? Math.round(((x.amount || 0) * 12) / 52);
-const limitSheet = (x = {}) => listSheet('budget', x, x.title || 'Add weekly spending', [field('What for, like groceries', 'title', x.title, { required: true }), costFields(x, 'Amount a week', x.id ? weekly(x) : ''), bookField(x), choose('Are you spending on it yet?', 'when', x.later ? 'later' : 'now', [['now', 'Yes, every week'], ['later', 'Not yet, it starts later']]), field('Note', 'note', x.note)], (v) => ({ title: v.title, later: v.when === 'later', week: Number(v.amount), amount: Math.round((Number(v.amount) * 52) / 12), cur: v.cur, ...bookPick(v), note: v.note }), 'limits');
+function limitSheet(x = {}) {
+  const parts = partsOf(x), gone = new Set();
+  const rows = parts.map((p) => { const row = h('div', { cls: 'part' }, h('span', { cls: 'grow' }, p.title), h('input', { name: 'week-' + p.id, value: p.week || '', 'aria-label': `${p.title}, amount a week`, placeholder: 'A week', ...NUM, min: 0 }), h('button', { cls: 'btn plain', type: 'button', 'aria-label': `Remove ${p.title}`, onclick: () => { gone.add(p.id); row.remove(); } }, '×')); return row; });
+  return listSheet('budget', x, x.title || 'Add weekly spending', [field('What for, like groceries', 'title', x.title, { required: true }),
+    parts.length ? [h('div', { cls: 'stack' }, h('p', { cls: 'soft' }, 'What it is made of, each week. The total adds itself up.'), rows), choose('Money', 'cur', x.cur || 'USD', CUR)] : costFields(x, 'Amount a week', x.id ? weekly(x) : ''),
+    h('div', { cls: 'two' }, field(parts.length ? 'Add another part' : 'Break it down, first part', 'newPart', '', { placeholder: 'Treats' }), field('Its amount a week', 'newWeek', '', { ...NUM, min: 0 })),
+    bookField(x), choose('Are you spending on it yet?', 'when', x.later ? 'later' : 'now', [['now', 'Yes, every week'], ['later', 'Not yet, it starts later']]), field('Note', 'note', x.note)],
+  (v) => {
+    const kept = (x.parts || []).map((p) => (gone.has(p.id) ? { ...p, del: true } : p.del ? p : { ...p, week: Number(v['week-' + p.id]) || 0 })), out = splitWeek(v.amount === undefined ? weekly(x) : Number(v.amount), kept, v.newPart.trim() && { id: uid(), title: v.newPart.trim(), week: Number(v.newWeek) || 0 });
+    return { title: v.title, later: v.when === 'later', ...out, amount: Math.round((out.week * 52) / 12), cur: v.cur, ...bookPick(v), note: v.note };
+  }, 'limits');
+}
 const oweSheet = (x = {}) => listSheet('budget', x, x.title || 'Something you owe', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, choose('What it is', 'kind', x.kind || 'other', OWE_KIND), choose('Money', 'cur', x.cur || 'USD', CUR)), h('div', { cls: 'two' }, field('Total', 'amount', x.amount, { ...NUM, min: 0 }), field('Paid so far', 'paid', x.paid ?? 0, { ...NUM, min: 0 })), h('div', { cls: 'two' }, field('Paying now', 'add', '', NUM), field('Payment each month, if any', 'monthly', x.monthly || '', { ...NUM, min: 0 })), h('div', { cls: 'two' }, field('Day of the month that payment is due', 'day', x.day || '', { ...NUM, step: 1, min: 1, max: 31 }), field('Pay it all off by', 'due', x.due, { type: 'date' })), field('Note', 'note', x.note)],
   (v) => { const next = { title: v.title, kind: v.kind, cur: v.cur, amount: Number(v.amount) || 0, paid: (Number(v.paid) || 0) + (Number(v.add) || 0), monthly: Number(v.monthly) || 0, day: Number(v.day) || 0, due: v.due, note: v.note, ...(Number(v.add) && { log: [...(x.log || []), { day: nowT().day, amount: Number(v.add) }] }) }; paidOff({ ...x, ...next }); return next; }, 'owed');
 /* Why a week went off the plan. Words only: nothing is added to spending. */
@@ -567,7 +578,10 @@ const limitLater = (x) => h('div', { cls: 'row' }, h('button', { cls: 'item', ty
 /* One tap says he spent less this week, and the difference counts as kept. */
 function limitRow(x, spentIn) {
   const wk = P.weekOf(nowT().day), on = Boolean(x.weeks?.[wk]), spent = spentIn(x, wk), own = x.cur === 'PHP' ? spent * rate() : spent, kept = keptIn(x, wk, spentIn);
-  return h('div', { cls: 'stack' }, h('button', { cls: 'item', type: 'button', onclick: () => limitSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: own > weekly(x) ? 'num bad' : 'num soft' }, `${money(own, x.cur)} of ${both(weekly(x), x.cur)}`)), meter(own, weekly(x), 'trade'), x.note && h('span', { cls: 'soft' }, x.note)),
+  const parts = partsOf(x), key = 'parts-' + x.id, open = parts.length > 0 && folds[key] === true;
+  const flip = () => { folds = { ...folds, [key]: !open }; localStorage.setItem('mii-folds', JSON.stringify(folds)); render(); $(key)?.focus(); };
+  return h('div', { cls: 'stack' }, h('button', { cls: 'item', id: key, type: 'button', 'aria-expanded': parts.length ? String(open) : null, onclick: parts.length ? flip : () => limitSheet(x) }, h('span', { cls: 'top' }, h('span', {}, parts.length > 0 && h('span', { cls: 'chev in', 'aria-hidden': 'true' }), x.title), h('span', { cls: own > weekly(x) ? 'num bad' : 'num soft' }, `${money(own, x.cur)} of ${both(weekly(x), x.cur)}`)), meter(own, weekly(x), 'trade'), x.note && h('span', { cls: 'soft' }, x.note)),
+    open && h('div', { cls: 'inside' }, parts.map((p) => h('div', { cls: 'top' }, h('span', {}, p.title), h('span', { cls: 'num soft' }, `${both(p.week, x.cur)} a week`))), h('button', { cls: 'btn', type: 'button', onclick: () => limitSheet(x) }, 'Edit')),
     h('div', { cls: 'row wrap' }, h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(on), onclick: () => S.update('budget', NO_BUDGET, (d) => { const y = d.limits.find((z) => z.id === x.id); y.weeks = { ...y.weeks, [wk]: !on }; }) }, spent ? 'That’s all this week' : 'Didn’t spend this week'),
       h('button', { cls: 'btn plain', type: 'button', onclick: () => moneySheet({ kind: 'spent', cat: x.id }) }, 'Log what I spent'), on && h('span', { cls: 'good num' }, kept ? `${both(Math.round(kept), x.cur)} kept` : 'Nothing kept this week')));
 }
