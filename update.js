@@ -7,19 +7,22 @@ import { addDays, weekday, weekOf } from './plan.js';
 const WEEK = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'], MON = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 const NUM = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 }, p2 = (n) => String(n).padStart(2, '0');
 const DAY = `(?:tomorrow|next week|next month|this weekend|(?:on |next |this )?(?:${WEEK.join('|')}))`;
-const NEED = /\b(?:(?:really |still |also |just )*(?:need|needs|have|has|got|want|wants|going|plan|planning|hope|hoping|remember|would like|supposed|about)(?: to)|gotta|gonna|wanna|will|i'll|we'll|must|should(?! have|'ve)|remind me(?: to)?|don't (?:let me )?forget(?: to)?)\b/;
-const VERB = 'call|go|take|pay|buy|get|pick|finish|work|send|email|text|message|clean|cook|walk|check|make|start|sign|schedule|book|order|fix|wash|do|drop|record|post|file|apply|cancel|talk|ask|look|set|study|read|upload|trade|drive|code|submit|build|update|write|visit|meet|open|close|move|bring|wake';
+const NEED = /\b(?:(?:really |still |also |just )*(?:need|needs|have|has|got|want|wants|going|plan|planning|hope|hoping|remember|would like|supposed|about)(?: to)|gotta|gonna|wanna|will|i'll|we'll|must|should(?! have|'ve)|might as well|(?:wants|needs|told|asked) me to|remind me(?: to)?|don't (?:let me )?forget(?: to)?)\b/;
+const FIRM = /\b(?:(?:need|needs|have|has|got|supposed)(?: to)|gotta|must|might as well|remind me|don't (?:let me )?forget|(?:wants|needs|told|asked) me to)\b/;
+/* Talking, not planning: said with a maybe, or about something that is not a job to do. */
+const IDLE = /^(?:be|say|think|see|know|admit|end|feel|lose|waste|it|that|this|i|we|you|he|she|they|there|not|do (?:that|this|it|all that)|have (?:that|this|it)|get (?:that|this|it|all (?:that|this)|some extra money))\b/;
+const VERB = 'knock|give|transfer|return|renew|sell|put|run|feed|help|review|research|figure|contact|reply|design|print|pack|grab|stop|learn|watch|save|prepare|change|replace|install|test|stream|deposit|register|charge|refill|call|go|take|pay|buy|get|pick|finish|work|send|email|text|message|clean|cook|walk|check|make|start|sign|schedule|book|order|fix|wash|do|drop|record|post|file|apply|cancel|talk|ask|look|set|study|read|upload|trade|drive|code|submit|build|update|write|visit|meet|open|close|move|bring|wake';
 const NOT = /\b(?:not|don't|won't|isn't|no|doesn't|ain't)\b/, BED = /\b(?:to|in) (?:bed|sleep)\b/;
 const DONE = /\b(?:paid|finished|done|completed|handled|submitted|signed|fixed|resolved|cancelled|canceled|sent|called|emailed|booked|ordered|took care|turned in|knocked out|wrapped up|launched)\b/;
 const MOVE = /\b(?:moved?|push(?:ed)?|chang(?:e|ed)|reschedul\w*|now|instead|is (?:on|in|set)|booked|leaving|flying|happening)\b/;
-const FEEL = [[1, /\b(?:exhausted|drained|wiped out|dead tired|burn(?:ed|t) out|no energy|worst day|terrible|awful)\b/], [2, /\b(?:tired|sleepy|worn out|low energy|sluggish|rough day|bad day|stressed)\b/], [5, /\b(?:amazing|pumped|energized|energised|great day|feel(?:ing)? great|felt great|best day)\b/], [4, /\b(?:good day|solid day|productive|feel(?:ing)? good|felt good)\b/], [3, /\b(?:okay day|decent|average|feel(?:ing)? (?:okay|fine|alright)|felt (?:okay|fine|alright))\b/]];
+const FEEL = [[1, /\b(?:exhausted|drained|wiped out|dead tired|burn(?:ed|t) out|no energy|worst day|terrible|awful)\b/], [2, /\b(?:tired|sleepy|worn out|low energy|sluggish|rough day|bad day|long day|hard day|stressed|(?:today|day) (?:was|has been) (?:pretty |kind of |really )?(?:rough|hard|long|bad|tough))\b/], [5, /\b(?:amazing|pumped|energized|energised|great day|feel(?:ing)? great|felt great|best day)\b/], [4, /\b(?:good day|solid day|productive|feel(?:ing)? good|felt good)\b/], [3, /\b(?:okay day|decent|average|feel(?:ing)? (?:okay|fine|alright)|felt (?:okay|fine|alright))\b/]];
 const LEVEL = [[1, /\b(?:empty|dead|zero|terrible|gone)\b/], [2, /\blow\b/], [5, /\b(?:great|amazing|high|through the roof)\b/], [4, /\bgood\b/], [3, /\b(?:okay|ok|fine|medium|decent|alright|average)\b/]];
 const FILLER = /^(?:(?:hey|hi|hello|okay|ok|alright|all right|well|so|yeah|yep|and|but|also|then|that's|that is|it|all|about it|for today|for now|today|anyway|anyways|good night|good morning|maghbu|thank you|thanks|let me see|let's see|you know|i don't know|here's|my|the|update|day|of|is|was|on)[ ,]*)+$|^(?:i )?(?:just )?(?:did|had|made) a change of plans$/;
 
 /* ---------- matching what he says to something already in the app ---------- */
 const DULL = new Set('the and for with from into that this then have been about your you our its just all get got getting done finish finished complete completed payment pay paid due day days work working make made start started trading trade code coding new next set setup need want goal plan month year week today tomorrow overdue late more every live date target one website site account app trip visit call called text email send sent buy bought pick order book check meet meeting talk ask fix sign take took clean send drive'.split(' '));
 const stem = (w) => w.replace(/(?:ing|ed|es|s)$/, '') || w;
-const words = (t) => new Set(t.toLowerCase().replace(/['’]s\b/g, '').replace(/[^a-z ]+/g, ' ').split(/\s+/).filter((w) => w.length > 2 && !DULL.has(w)).map(stem));
+const words = (t) => new Set(t.toLowerCase().replace(/\bwi[- ]?fi\b/g, 'wifi').replace(/['’]s\b/g, '').replace(/[^a-z ]+/g, ' ').split(/\s+/).filter((w) => w.length > 2 && !DULL.has(w)).map(stem));
 /* One shared word is enough only when nothing else on the list has it. */
 export function match(text, list, strict = false) {
   const said = words(text), sets = list.map((x) => words(x.title));
@@ -63,19 +66,27 @@ function times(t, kind, min) {
 
 /* ---------- pulling the talk apart ---------- */
 function prepare(raw) {
-  return raw.replace(/[’‘]/g, "'").replace(/(\d),(?=\d{3}\b)/g, '$1').replace(/\b([ap])\.\s?m\b\.?/gi, '$1m')
+  return raw.replace(/[’‘]/g, "'").replace(/\b(?:cuz|'cause|coz)\b/gi, 'because').replace(/\b(?:fucking|freaking|damn|fuck)\b/gi, ' ')
+    /* Words his phone or browser mixes up. */
+    .replace(/\bnot coat\b/gi, ' ').replace(/\bcoat(?:ed)? it\b|\bcoated\b/gi, 'coded').replace(/\bcoating\b/gi, 'coding').replace(/\blifting\b(?! (?:weights|it|the))/gi, 'driving Lyft').replace(/\blifted\b(?! (?:weights|it|the))/gi, 'drove Lyft').replace(/\b(to|didn't|not|will|i|can|gonna|go|don't) lift\b(?! (?:weights|it|the|up|him|her))/gi, '$1 drive Lyft')
+    .replace(/\b(up|again|now|today|then|coded|smoked|ate) walk (the dog|my dog)\b/gi, '$1 , i walked $2')
+    /* Filler, and the words that make something a maybe. */
+    .replace(/\b(?:what do you call it|we call it|you know what i mean|you know|it is what it is|i mean|(?:and|or) (?:stuff|things|something|whatever)(?: like that)?|as of right now|obviously|besides(?: from)? that|yeah|at least|i don't know why|for sure)\b/gi, ' ')
+    
+    .replace(/\bgo and (?=(?:talk|get|see|buy|pick|look|check|ask|grab|send|pay|do|find)\b)/gi, '').replace(/ like (?=(?:all|the|some) )/gi, ' including ')
+    .replace(/\b(?:end up|if i can|if we can|we'll see|hopefully)\b/gi, 'hedgier').replace(/\band (\$?\d+(?:\.\d+)?(?: dollars| bucks| pesos)?) on\b/gi, 'and spent $1 on').replace(/\b(?:maybe|probably|perhaps|might(?! as well))\b/gi, 'hedgy').replace(/\s+/g, ' ').replace(/(\d),(?=\d{3}\b)/g, '$1').replace(/\b([ap])\.\s?m\b\.?/gi, '$1m')
     .replace(/\b(?:at )?(?:around|about|like) (?=\d{1,2}(?::\d\d)?(?: ?[ap]m| o'clock)?(?!\d|:\d|\.\d|%)(?! ?(?:hours?|hrs?|minutes?|mins?|dollars|bucks|pesos|people|times|points|pips|days?|weeks?|months?|years?|miles|percent|or|to)\b))/gi, 'at ')
     .replace(/\b(\d+)(?:st|nd|rd|th)\b/gi, (m) => m.toLowerCase());
 }
 function pieces(raw, names) {
   const who = Object.values(names).filter(Boolean).map((n) => n.toLowerCase().replace(/[^a-z ]/g, '')).join('|') || 'nobody';
-  const START = new RegExp(` (?=(?:(?:and|so|but|then|also|plus|because|oh|, ) ?)*(?:(?:i|we)(?: (?:also|still|really|just|actually|finally|probably))* (?:need to|have to|gotta|got to|want to|wanna|will|should|am going to|spent|paid|made|earned|saved|put|finished|didn't|did not|never|couldn't|got|walked|took|called|felt|feel|was|am|drove|worked|coded|cleaned)|(?:i'll|i'm|i've|we're|we'll)|remind me|don't let me|don't forget|my (?:energy|(?:biggest |one )?(?:win|miss)|goal|biggest)|energy(?! drink)|(?:my |the )?(?:main|most important|number one) (?:thing|focus|priority|goal)|(?:spent|paid|made|earned|lost) \\$?\\d+|the (?:biggest )?(?:win|miss)|${DAY} (?:i|we|${who})|wake me|(?:${who}|he|she) (?:works|is off|is working|has to work|doesn't work))\\b)`, 'g');
+  const START = new RegExp(` (?=(?:but|because|though|so(?! (?:much|many|that|far|good|bad|long|tired|hard|well|i can|we can)\\b))\\b)| (?=(?:(?:and|so|but|then|also|plus|because|oh|, ) ?)*(?:(?:i|we)(?: (?:also|still|really|just|actually|finally|probably))* (?:need to|have to|gotta|got to|might as well|want to|wanna|will|should have|fell|ate|woke|feel|should|am going to|spent|paid|made|earned|saved|put|finished|didn't|did not|never|couldn't|got|walked|took|called|felt|feel|was|am|drove|worked|coded|cleaned|came|went|had|did|slept|bought|sent|gave|saw|told|found|lost|won|left|met|traded|caught|finished|thought|hit|needed|talked|decided|need|guess|hope)|(?:i'll|i'm|i've|we're|we'll)|remind me|don't let me|don't forget|my (?:energy|(?:biggest |one )?(?:win|miss)|(?:new |big )?goal (?:is|for)|biggest|(?:brother|mom|dad|sister) (?:needed|needs|said|told|called|wants|wanted|asked|came|is|was))|energy(?! drink)|(?:my |the )?(?:main|most important|number one) (?:thing|focus|priority|goal)|(?:spent|paid|made|earned|lost) \\$?\\d+|the (?:biggest )?(?:win|miss)|${DAY} (?:i|we|${who})|wake me|(?:the|my) next thing|didn't|hedgy|(?:${who}|she|he) (?:said|told|can|wants)|(?:${who}|he|she) (?:works|is off|is working|has to work|doesn't work))\\b)`, 'g');
   const out = [];
   for (const line of raw.split(/[!?;\n]+|\.(?!\d)/)) {
     const cut = clean(line).split(START).map((x) => x.trim()).filter(Boolean);
     for (let i = 0; i < cut.length; i++) {
       /* "tomorrow" or "my win was" belongs with what comes next. */
-      const loose = new RegExp(`^(?:(?:and|so|but|then|also|plus|on|oh|,) ?)*(?:${DAY}(?: (?:morning|afternoon|evening|night))?)?[ ,]*$|\\b(?:was|is|that|because|cause|when|if|before|after|while|since|think|guess|hope)$`);
+      const loose = new RegExp(`^(?:(?:and|so|but|then|also|plus|on|oh|,) ?)*(?:${DAY}(?: (?:morning|afternoon|evening|night))?)?[ ,]*$|\\b(?:was|is|that|when|if|before|after|while|since|think|guess|hope)$`);
       if (i < cut.length - 1 && loose.test(cut[i])) cut[i + 1] = `${cut[i]} ${cut[i + 1]}`; else if (i && loose.test(cut[i]) && out.length && new RegExp(DAY).test(cut[i])) out[out.length - 1] += ` ${cut[i]}`; else out.push(cut[i]);
     }
   }
@@ -83,7 +94,7 @@ function pieces(raw, names) {
 }
 /* Gives names back the capitals he typed, or that voice typing put in. */
 function caser(raw, names) {
-  const map = new Map(Object.values(names).filter(Boolean).map((n) => [n.toLowerCase(), n]));
+  const map = new Map([['lyft', 'Lyft']]); for (const [k, v] of new Map(Object.values(names).filter(Boolean).map((n) => [n.toLowerCase(), n]))) map.set(k, v);
   for (const m of raw.replace(/[’‘]/g, "'").matchAll(/(?<![A-Za-z'])[A-Z][A-Za-z']*/g)) if (m[0] !== 'I' && !/^I'/.test(m[0]) && (/[^\s.!?]\s+$/.test(raw.slice(0, m.index)) || /[A-Z].*[A-Z]/.test(m[0]))) map.set(m[0].toLowerCase(), m[0]);
   return (t) => { let x = t.replace(/ ,/g, ','); for (const [k, v] of map) x = x.replace(new RegExp(`\\b${k.replace(/[^a-z' ]/g, '')}\\b`, 'gi'), v); x = x.replace(/\bi(?='|\b)/g, 'I').replace(/\$ ?(\d{4,})/g, (_, n) => '$' + Number(n).toLocaleString('en-US')).trim(); return x ? x[0].toUpperCase() + x.slice(1) : ''; };
 }
@@ -91,10 +102,15 @@ const CASH = /(?:\$ ?(\d+(?:\.\d+)?)|\b(\d+(?:\.\d+)?) ?(?:dollars|bucks|usd)\b)
 const BARE = /(?<=\b(?:made|earned|spent|paid|lost) )()(\d+(?:\.\d+)?)(?! ?(?:points|pips|hours?|minutes?|mins?|times|trades?|calls?|friends?|people|of|am|pm|:|more|new))\b/;
 const cash = (t) => { const m = t.match(CASH) || t.match(BARE), n = m && Number(m[1] || m[2] || m[3] || m[4]); return n ? { amount: n, cur: m[1] || m[2] ? 'USD' : 'PHP', rest: t.replace(m[0], ' ').replace(/\s+/g, ' ') } : null; };
 
+const dreamy = /\b(?:want|wanna|hope|hoping|would like)\b/, weekEnd = (d) => addDays(weekOf(d), 6);
+const sayTime = (m) => `${Math.floor((m % 1440) / 60) % 12 || 12}:${p2(m % 60)} ${m % 1440 < 720 ? 'AM' : 'PM'}`;
+const shorten = (t) => { let x = t.replace(/^(?:[\s,.;-]|\b(?:and|then|so|also|a|an|the|my|to)\b(?= ))+/g, '').trim(); if (x.length > 150) x = x.slice(0, 150).replace(/ \S*$/, ''); return x; };
+const REASON = [['Tired or needed rest', /\b(?:too tired|was tired|so tired|overslept|needed (?:rest|sleep))\b/], ['Family needed me', /\b(?:family|mom|dad|brother) needed\b/], ['Ran out of time', /\b(?:ran out of time|no time|not enough time)\b/], ['Did not feel like it', /\bdidn't feel like\b/], ['Something came up', /\bsomething came up\b/], ['Changed my mind', /\bchanged my mind\b/], ['Kept working on something else', /\bdidn't (?:\w+ )?(?:drive|lift|lyft|trade)\b.*\bbecause i(?: was|'ve been|'m| am)? (?:still )?(?:been )?(?:coding|working|building)\b/]];
+
 /* mode is 'close' (the end of `day`) or 'start' (the beginning of it).
    Gives back { items, energy, guess, win, miss }. Whatever it could not place becomes a note, so nothing he said is lost. */
 export function readUpdate(raw, { day, min, mode = 'close', names = {}, blocks = [], did = [], blocksOn = () => [], tasks = [], bills = [], owed = [], funds = [], limits = [], milestones = [], projects = [] }) {
-  const list = kinds(names), say = caser(raw, names), items = [], rest = [], out = { energy: 0, guess: false, win: '', miss: '', focus: '' }, bro0 = names.bro?.toLowerCase();
+  const list = kinds(names), say = caser(raw, names), items = [], rest = [], out = { energy: 0, guess: false, win: '', miss: '', focus: '', why: '', talk: [] }, bro0 = names.bro?.toLowerCase();
   const add = (x) => { if (!items.some((y) => y.type === x.type && y.title === x.title && y.date === x.date && (y.id || '') === (x.id || '') && y.amount === x.amount)) items.push(x); }, soon = mode === 'close' ? addDays(day, 1) : day;
   let earner = '', winSaid = false, missSaid = false;
   const finish = (t) => {
@@ -106,9 +122,14 @@ export function readUpdate(raw, { day, min, mode = 'close', names = {}, blocks =
   };
   /* "wake up at 5 and drive" is an alarm and something to do. */
   const all = pieces(prepare(raw), names).flatMap((t) => { const m = /\bwake\b/.test(t) && t.match(new RegExp(`^(.*?\\bwake\\b.*?)(?:,| and| then)+ (?=(?:${VERB})\\b)(.+)$`)); return m ? [m[1], `${t.match(new RegExp(`\\b${DAY}\\b`))?.[0] || 'tomorrow'} i need to ${m[2]}`] : [t]; }).map((t) => (names.dog ? t.replace(/\b(take|took|walk|walked|let) her out\b/g, `$1 ${names.dog.toLowerCase()} out`) : t));
-  let broDay = '', ahead = '';
-  for (const t of all) {
-    if (FILLER.test(t)) continue;
+  let broDay = '', ahead = '', topic = '';
+  const chat = (t) => { const x = say(t.replace(/\bhedg(?:y|ier)\b/g, 'maybe').replace(/\s+/g, ' ')); if (x.split(' ').length > 2 && !FILLER.test(t) && !out.talk.includes(x)) out.talk.push(x); };
+  const wins = [], misses = [], trade = blocks.find((b) => b.kind === 'trade' && !b.ask);
+  for (const full of all) {
+    /* A maybe is not a plan, unless he also says he has to. */
+    const soft = /\bhedgier\b/.test(full) || (/\bhedgy\b/.test(full) && !FIRM.test(full)), why = /^because\b/.test(full);
+    const t = full.replace(/\bhedg(?:y|ier)\b/g, ' ').replace(/^because\b/, '').replace(/\s+/g, ' ').trim();
+    if (!t || FILLER.test(t)) continue;
     /* How it felt. */
     const level = /\benergy\b(?! drink)/.test(t) && !NEED.test(t) ? t.replace(/.*?\benergy\b/, '') : '';
     if (level) {
@@ -123,6 +144,14 @@ export function readUpdate(raw, { day, min, mode = 'close', names = {}, blocks =
 
     const main = t.match(/^(?:my |the )?(?:main|most important|number one|biggest) (?:thing|focus|priority|goal)\b(?: (?:for )?today)?(?: is| will be|'s)?(?: to\b)? (.+)/) || (mode === 'start' && t.match(/\bfocus(?:ing)? (?:today )?(?:is |on )+(.+)/)); if (main && mode === 'start') { out.focus = say(main[1]); continue; }
 
+    /* Good and bad things said in passing. */
+    const good = t.match(/\b(?:got (?:so much|a lot|lots|everything|it all|.{3,40}) (?:done|working|running)\b.*|made (?:so much|a lot of|good|great|big|real|some) progress.*)/); if (good) { wins.push(say(good[0].split(/ (?:as|while|when) /)[0])); if (/\b(?:software|app|code|coding|website|program)\b/.test(t)) out.busy = true; continue; }
+    const bad = t.match(/\b(?:made (?:the|a) mistake.*|messed up.*|screwed up.*|mistake (?:was|of) .*|wish i (?:had|would|did).*)/); if (bad) { misses.push(say(bad[0])); topic = bad[0].match(/\bmistake of (.+?)(?: again)?$/)?.[1] || topic; }
+    if (/\b(?:trading (?:failure|loss|mistake)|counter[- ]trend|should have (?:just |totally |\w+ )*(?:sold|bought|held|closed))\b/.test(t)) { if (trade && !trade.st) add({ type: 'done', kind: 'trade', block: trade.id, title: trade.title }); if (!bad) chat(t); continue; }
+    if (bad) continue;
+    const nextUp = t.match(/^(?:the |my )?next thing\b.*?\b(?:is|will be) (.+)/); if (nextUp) { const x = nextUp[1].replace(/^(?:to )?(\w+?)(t|n)\2ing\b/, '$1$2').replace(/^buying\b/, 'buy').replace(/^(?:going|doing)\b/, (g) => g.slice(0, -3)).replace(/^(?:making|taking|having|moving|saving)\b/, (g) => `${g.slice(0, -3)}e`).replace(/ home$/, ''); add({ type: 'goal', title: say(x), date: '' }); continue; }
+
+    const doing = !NOT.test(t) && !/\bdidn't\b/.test(t) && list.find((k) => k.re.test(t))?.kind; if (doing === 'lyft' || doing === 'trade') earner = doing;
     const w = when(t, day), later = w && w.date !== day, need = NEED.test(t) || /\bmy goal\b/.test(t), pay = cash(t);
     /* Money that already moved. */
     if (!need && !later) {
@@ -137,7 +166,7 @@ export function readUpdate(raw, { day, min, mode = 'close', names = {}, blocks =
           if (!match(pay.rest, owed)) { const lim = match(pay.rest, limits) || (/\bgrocer/.test(t) && limits.find((x) => /market|grocer/i.test(x.title))) || (/\b(?:ate out|eating out|restaurant|dinner out|fast food)\b/.test(t) && limits.find((x) => /going out|eating out/i.test(x.title))); add({ type: 'money', kind: /\bgas\b/.test(t) ? 'gas' : 'spent', amount: pay.amount, cur: pay.cur, cat: lim?.id, title: say(tidyTitle(pay.rest.replace(/\b(?:spent|paid|bought|cost|me|on|for)\b/g, ' '))) || 'Something' }); finish(t); continue; }
         }
       }
-      if (!NOT.test(t) && !/\bdidn't\b/.test(t) && finish(t)) { if (!winSaid && !out.win) out.win = say(t); continue; }
+      if (!NOT.test(t) && !/\bdidn't\b/.test(t) && finish(t)) { wins.push(say(t)); continue; }
     }
     /* His brother's days. */
     const bro = bro0 && new RegExp(`\\b${bro0}\\b`).test(t) && t.match(/\b(is off|doesn't work|does not work|isn't working|not working|has (?:the day )?off|works|is working|has to work|working)\b/);
@@ -146,41 +175,64 @@ export function readUpdate(raw, { day, min, mode = 'close', names = {}, blocks =
     if (/\bwake (?:me |us )?up\b|\b(?:my|the|an) alarm\b/.test(t) && !/\bevery\b/.test(t)) {
       const m = t.match(new RegExp(`\\b(?:at|for|to|by) ${TIME}`)); if (m && !(BED.test(t) && t.search(BED) < m.index && !/\bwake/.test(t.slice(0, m.index)))) { add({ type: 'wake', date: later && w.date.length === 10 ? w.date : addDays(day, 1), s: reads(m[1])[/pm|noon/.test(m[1]) ? reads(m[1]).length - 1 : 0], title: 'Wake up' }); continue; }
     }
+    if (/\bwake up\b/.test(t) && (need || later)) { chat(t); continue; }
+    if ((soft || (why && !FIRM.test(t))) && (need || later)) { chat(full); continue; }
+    if ((need || later) && /^(?:she|he|they|it|that'll|that|there|it'll|he'll|she'll)\b/.test(t) && !/\b(?:(?:needs?|has|have|got) to|me to)\b/.test(t)) { chat(t); continue; }
+    if (need && /\bpay(?:ing)?\b/.test(t) && match(t, bills)) { const b = match(t, bills); add({ type: 'keep', id: b.id, title: b.title, note: `Already in your bills${b.due ? `, due on day ${b.due}` : ''}` }); continue; }
     /* A date in the app that moved. */
     if (w && (MOVE.test(t) || !need) && !BED.test(t)) { const m = match(w.rest, milestones); if (m) { add({ type: 'redate', id: m.id, title: m.title, date: w.date, from: m.date }); continue; } }
     if (later && w.date.length === 10 && (NOT.test(t) || /\b(?:skip|skipping|day off from|taking off from)\b/.test(t))) {
       const kind = list.find((k) => k.re.test(t))?.kind, off = kind && blocksOn(w.date).filter((b) => b.kind === kind && !b.ask); if (off?.length) { add({ type: 'off', date: w.date, blocks: off.map((b) => b.id), title: [...new Set(off.map((b) => b.title))].join(', ') }); continue; }
     }
-    if (!later && !need) { ahead = ''; if (/\b(?:didn't|did not|never|couldn't|wasted|procrastinat\w*|distracted)\b/.test(t) && !out.miss) out.miss = say(t); else if (/\bfinally\b|\bfinished\b/.test(t) && !out.win) out.win = say(t); rest.push(t); continue; }
-    if (NOT.test(t) && !/don't (?:let me )?forget/.test(t)) { rest.push(t); continue; }
+    if (!later && !need) { ahead = ''; if (/\b(?:didn't|did not|never|couldn't|wasted|procrastinat\w*|distracted)\b/.test(t)) misses.push(say(t)); else if (/\bfinally\b|\bfinished\b/.test(t)) wins.push(say(t)); rest.push(t); continue; }
+    if (NOT.test(t) && !/don't (?:let me )?forget/.test(t)) { chat(t); continue; }
+    const now = /\b(?:immediately|asap|as soon as possible|right away|soon|this week)\b/.test(t) && (!w || /this week/.test(t));
     /* What is still ahead. "Call the bank and go to the gym" is two things. */
     const parts = t.split(new RegExp(`(?:,| and| then)+ (?=(?:then |also )?(?:${VERB})\\b)`)).filter((x) => x.trim()); let on = null; const wasGoal = /\bgoals?\b/.test(t);
     for (let [i, part] of parts.entries()) {
-      const mine = when(part, day); if (mine) { on = mine.date; part = mine.rest; }
+      const mine = when(part, day); if (mine) { on = mine.date; part = mine.rest; for (let more; (more = when(part, day)) && more.date === on;) part = more.rest; }
       const kind = list.find((k) => k.re.test(part))?.kind, soonTime = (x) => reads(x).some((r) => r >= min && r < 1440);
       /* A time with no day: the day he was just talking about, or tomorrow when that time is already gone tonight. */
       const bare = !on && !/\b(?:tonight|today|before bed)\b/.test(part) && part.match(new RegExp(`\\b(?:at|by|from) ${TIME}`)); if (bare && mode === 'close' && !BED.test(part) && ((ahead && kind !== 'dog') || !soonTime(bare[1]))) on = ahead || soon;
       if (on && on !== day && on.length === 10) ahead = on;
-      const today = !on || on === day, at = times(part, kind, today && mode === 'start' ? min : -1);
+      const today = !on || on === day, at = times(part, kind, today && mode === 'start' ? min : -1), limit = at && part.match(new RegExp(`\\b(?:by|before) (?:\\w+ ){0,4}?(?:at )?${TIME}`)) && FIRM.test(t) ? at.s : null;
       if (today && mode === 'close' && (kind === 'dog' || BED.test(part) || /\b(?:tonight|later|before bed)\b/.test(part) || at)) { rest.push(NEED.test(part) ? part : `i need to ${part}`); continue; }
-      let body = (at ? at.rest : part), hit; while ((hit = body.match(NEED)) && (hit.index < 25 || wasGoal)) body = body.slice(hit.index + hit[0].length).trim() || '';
+      let body = (at ? at.rest : part), hit; for (let more; at && (more = times(body, kind, -1)) && more.rest !== body;) body = more.rest; while ((hit = body.match(NEED)) && (hit.index < 25 || wasGoal)) body = body.slice(hit.index + hit[0].length).trim() || '';
       body = body.replace(/^.*?\bgoal\b(?:.*?\bis\b)?(?: to\b)?/, '').replace(/^\s*(?:i |we )?(?:have|got) (?=an? )/, '').replace(/^\s*(?:be able to|go ahead and|try to|to|also|probably|definitely|really|like|just|,)\s+/g, '').replace(/\b(?:again|later|today|tonight|this morning|this afternoon|sometime|for sure|at some point)\b\s*$/g, '').replace(/\b(?:at|by|on|from|in|and|the|before|until)\s*$/g, '').trim();
       if (!need) body = body.replace(/ (?:(?:got|is|was|is getting|has been|is now) )?(?:moved|pushed|changed|rescheduled|happening|set|booked)?(?: back| up)?(?: to| for)?$/, (m) => (/moved|pushed|changed|resched|happening|set|booked| is$/.test(m) ? '' : m));
-      const title = say(tidyTitle(body)); if (!title) { rest.push(part); continue; }
+      body = body.replace(/ (?:because|but|hopefully|which|if|so|it's|it is|that's|i (?:really|might|just|need|have|think|should|will|would|don't))\b.*$/, '').replace(/^(?:go and|go) (?=(?:talk|get|see|buy|pick|look|check|ask|grab)\b)/, '').replace(/(?: (?:immediately|asap|as soon as possible|right away|soon|this week|too|as well|here|there|or|before|until|night|for (?:that|this|it|her|him)|at|by|on|and|the|also))+$/g, '').trim();
+      if (topic) body = body.replace(/\babout (?:that|this|it)$/, `about ${topic}`);
+      const title = say(shorten(body)); if (!title) { rest.push(part); continue; }
+      /* Not a job to do: "should be prepared", "I have to do that". */
+      if (need && !wasGoal && (IDLE.test(body) || (!FIRM.test(t) && !dreamy.test(t) && !new RegExp(`^(?:${VERB})\\b`).test(body)))) { chat(part); continue; }
+      if (limit != null) { add({ type: 'task', title: `${title.split(/ (?:before|by)\b/)[0]}, by ${sayTime(limit)}`, date: on && on.length === 10 ? on : day }); continue; }
       if (on && on.length === 10 && at) { add({ type: 'plan', title: kind && !NEED.test(t) ? activity(body, list, names).title : title, kind: kind || 'self', date: on, s: at.s, e: at.e }); continue; }
       if (today && at) { add({ type: 'plan', title, kind: kind || 'self', date: day, s: at.s, e: at.e }); continue; }
       /* His usual parts of the day are already in the plan. */
       if (/^(?:(?:go )?(?:drive|trade|code|lyft|drive lyft|do lyft)|get up)$/i.test(title) && (/^get up/i.test(title) || blocksOn(on || soon).some((b) => b.kind === kind))) continue;
       const far = on && (on.length < 10 || on > addDays(day, 14)), dream = wasGoal || (/\b(?:want|wanna|hope|hoping|would like)\b/.test(t) && (!on || far));
-      add(dream || (far && need && on.length < 10) ? { type: 'goal', title, date: on || '' } : far && !need ? { type: 'date', title, date: on } : { type: 'task', title, date: on && on.length === 10 ? on : soon });
+      add(dream || (far && need && on.length < 10) ? { type: 'goal', title, date: on || '' } : far && !need ? { type: 'date', title, date: on } : now && !on ? { type: 'task', title, date: weekEnd(soon), week: true } : now && /this week/.test(t) ? { type: 'task', title, date: weekEnd(soon), week: true } : { type: 'task', title, date: on && on.length === 10 ? on : soon });
     }
   }
-  const got = readChange(rest.join(' ; '), { min, names, blocks, did });
-  const known = new Set(items.map((x) => x.title));
-  items.unshift(...got.items.filter((x) => !(x.type === 'did' && x.kind === 'self' && x.guess && known.has(x.title))));
-  for (const t of got.left) if (!FILLER.test(t) && !FEEL.some(([, re]) => re.test(t) && t.split(' ').length < 8) && !(out.miss && say(t) === out.miss) && !(out.win && say(t) === out.win)) add({ type: 'note', title: say(t) });
-  /* Anything the day reader passed over in silence is kept as a note too. */
+  /* What is already checked off stays that way without asking again, and a guessed time is never asked for. */
+  const got = readChange(rest.join(' ; '), { min, names, blocks, did }), quiet = [];
+  /* "drove from 5 to 9" at night means the morning, when that is when he drives. */
+  for (const x of got.items) if (x.type === 'did' && !x.back && x.e != null && x.s >= 720 && !/\d ?[ap]m\b/.test(clean(raw))) { const over = (s, e) => blocks.some((b) => b.kind === x.kind && Math.min(b.end, e) - Math.max(b.start, s) >= (e - s) / 2); if (!over(x.s, x.e) && over(x.s - 720, x.e - 720)) { x.s -= 720; x.e -= 720; } }
+  items.unshift(...got.items.filter((x) => {
+    /* Sleep and "woke up" in passing change nothing on their own. */
+    if ((x.type === 'done' && x.kind === 'sleep') || (x.type === 'stop' && !/\b(?:i'm done|(?:done|finished|stopped) (?:coding|driving|trading|working))\b/.test(clean(raw)))) return false;
+    if (x.type === 'done' && !x.note && blocks.find((b) => b.id === x.block)?.st?.s === 'done') { quiet.push(x.title); return false; }
+    if (x.type === 'did' && x.guess && x.e != null) { const b = blocks.find((y) => y.kind === x.kind && x.kind !== 'self' && !y.ask); if (!b) add({ type: 'note', title: x.title }); else if (b.st?.s !== 'done') add({ type: 'done', kind: b.kind, block: b.id, title: b.title }); return false; }
+    return true;
+  }));
+  for (const x of items.filter((y) => y.type === 'skip' && !y.moved)) if (blocks.find((b) => b.id === x.block)?.st?.s === 'skip') x.type = 'keep', x.note = 'Already marked as not done';
+  for (const t of got.left) if (!FEEL.some(([, re]) => re.test(t) && t.split(' ').length < 8)) chat(t);
+  /* Anything passed over in silence is still shown, so he can see nothing was lost. */
   const used = (t) => got.left.some((l) => t.includes(l) || l.includes(t)) || readChange(t, { min, names, blocks, did }).items.length > 0 || readDay(t, { min, names }).stop;
-  for (const t of rest) if (!used(t) && t.split(' ').length > 2 && !FEEL.some(([, re]) => re.test(t)) && say(t) !== out.miss && say(t) !== out.win) add({ type: 'note', title: say(t) });
+  for (const t of rest) if (!used(t) && !FEEL.some(([, re]) => re.test(t))) chat(t);
+  const uniq = (l) => [...new Set(l)].slice(0, 3).join('. ');
+  if (!out.win) out.win = uniq(wins); if (!out.miss) out.miss = uniq(misses);
+  if (/\bskip|keep/.test(items.map((x) => x.type).join(' ')) || misses.length) { const r = REASON.find(([, re]) => re.test(clean(raw))); if (r) out.why = r[0]; else if (out.busy) out.why = 'Kept working on something else'; }
+  delete out.busy; out.talk = out.talk.filter((t) => t !== out.win && t !== out.miss && !misses.includes(t) && !wins.includes(t));
   return { items, ...out };
 }

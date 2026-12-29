@@ -313,34 +313,37 @@ function talkSheet(day, mode, text = '') {
   openSheet(w.title, [h('p', {}, w.hint), h('div', { cls: 'say big' }, box), line, Hear && h('p', { cls: 'soft' }, 'Your browser’s voice service turns what you say into text.')], mic?.btn, (v) => { mic?.stop(true); reviewSheet(day, mode, v.text.trim()); return false; }, 'Next');
   box.focus(); if (!text) mic?.go();
 }
-const WHERE = [['task', 'Task list'], ['plan', 'That day’s plan'], ['date', 'Dates coming up'], ['goal', 'What we’re working on'], ['note', 'Just a note']];
+const WHERE = [['task', 'Task list'], ['week', 'This week, any day'], ['plan', 'That day’s plan'], ['date', 'Dates coming up'], ['goal', 'What we’re working on'], ['note', 'Just a note']];
 const nearDay = (d) => { const n = nowT().day; return d === n ? 'today' : d === P.addDays(n, 1) ? 'tomorrow' : dateText(d, { weekday: 'short', month: 'short', day: 'numeric' }); };
 const whenSaid = (d) => (!d ? 'no date yet' : d.length === 4 ? `any time in ${d}` : d.length === 7 ? dateText(d + '-15', { month: 'long', year: 'numeric' }) : nearDay(d));
 function reviewSheet(day, mode, text) {
   const n = nowT(), min = day === n.day ? n.min : 1439, live = budget(), old = dayDoc(day)[mode === 'close' ? 'checkin' : 'start'] || {};
   const got = readUpdate(text, { day, min, mode, names: settings().names, blocks: plan(day).blocks, did: didOn(dayDoc(day)), blocksOn: (d) => plan(d).blocks, tasks: openTasks(), bills: live.bills, owed: live.owed, funds: HAVE(S.get('funds', { items: [] }).items), limits: live.limits, milestones: HAVE(S.get('milestones', { items: [] }).items), projects: HAVE(S.get('projects', { items: [] }).items) });
   const cur = (x) => money(x.amount, x.cur), what = { skip: () => 'Didn’t do', done: () => 'Done', did: () => 'What you did', add: () => 'Add to today', keep: () => 'Already there', stop: () => 'Finished', finish: () => 'Check off your task list', project: () => 'Mark finished in what we’re working on', bill: (x) => `Mark paid for ${monthName(payState(live.bills.find((b) => b.id === x.id)?.paid, monthOf(day)).next, { month: 'long' })}${x.amount ? `, really cost ${money(x.amount, live.bills.find((b) => b.id === x.id)?.cur)}` : ''}`, save: (x) => `Add ${cur(x)} to what you saved`, money: (x) => (x.kind === 'compound' ? 'Log on the compound account' : `Log ${cur(x)}, ${KINDS.find(([k]) => k === x.kind)[1].toLowerCase()}`), bro: (x) => `${x.on ? 'Works' : 'Off'} ${nearDay(x.date)}`, pickup: (x) => `${cap(nearDay(x.date))} at ${clock(x.s)}`, wake: (x) => `Alarm ${nearDay(x.date)} at ${clock(x.s)}`, redate: (x) => `Move the date to ${whenSaid(x.date)}`, off: (x) => `Skip it ${nearDay(x.date)}`,
-    task: (x) => `Task, ${whenSaid(x.date)}`, plan: (x) => `In the plan ${nearDay(x.date)}, ${clock(x.s)}`, date: (x) => `Dates coming up, ${whenSaid(x.date)}`, goal: (x) => `What we’re working on, ${whenSaid(x.date)}`, note: () => 'Kept as a note on this day' };
-  const items = got.items, soon = mode === 'close' ? P.addDays(day, 1) : day;
+    task: (x) => (x.week ? 'Task, any day this week' : `Task, ${whenSaid(x.date)}`), plan: (x) => `In the plan ${nearDay(x.date)}, ${clock(x.s)}`, date: (x) => `Dates coming up, ${whenSaid(x.date)}`, goal: (x) => `What we’re working on, ${whenSaid(x.date)}`, note: () => 'Kept as a note on this day' };
+  /* Talk that is not a job is shown, folded and unchecked, so he can still file it. */
+  const items = [...got.items.filter((x) => x.type !== 'keep'), ...got.talk.map((t) => ({ type: 'note', title: t, talk: true }))], known = got.items.filter((x) => x.type === 'keep' && x.note), soon = mode === 'close' ? P.addDays(day, 1) : day;
   const row = (x, i) => {
-    const line = h('span', { cls: 'soft', style: 'display:block' }), name = h('strong', {}, x.title), tell = (y) => { line.textContent = [what[y.type](y), y.back ? 'Yesterday' : '', y.note, y.type === 'keep' && `Since ${clock(y.s)}`, y.guess && 'The time is a guess, fix it here'].filter(Boolean).join('. '); };
+    const line = h('span', { cls: 'soft', style: 'display:block' }), name = h('strong', {}, x.title), tell = (y) => { line.textContent = [what[y.type](y), y.back ? 'Yesterday' : '', y.note, y.guess && 'The time is a guess, fix it here'].filter(Boolean).join('. '); if (x.talk && !line.closest('.chg')?.querySelector('input').checked) line.textContent = 'Not saved. Check it to keep it'; };
     tell(x);
-    const body = [h('label', { cls: 'row' }, h('input', { type: 'checkbox', name: `on-${i}`, checked: true }), h('span', { cls: 'grow' }, name, line))];
+    const body = [h('label', { cls: 'row' }, h('input', { type: 'checkbox', name: `on-${i}`, checked: !x.talk }), h('span', { cls: 'grow' }, name, line))];
     if (x.type === 'did' || x.type === 'add') body.push(h('div', { cls: 'two' }, field('Starts', `s-${i}`, P.toHM(x.s), { type: 'time', required: true }), field(x.type === 'did' ? 'Ended, blank if still going' : 'Ends', `e-${i}`, x.e == null ? '' : P.toHM(x.e), { type: 'time', required: x.type === 'add' })));
     if (WHERE.some(([k]) => k === x.type)) {
       const time = h('div', { cls: 'two' }, field('Starts', `s-${i}`, P.toHM(x.s ?? 720), { type: 'time' }), field('Ends', `e-${i}`, P.toHM(x.e ?? 750), { type: 'time' })), at = field(x.date && x.date.length < 10 ? `Exact day, or leave blank for ${whenSaid(x.date)}` : 'Day', `day-${i}`, x.date?.length === 10 ? x.date : '', { type: 'date' });
-      const more = h('details', {}, h('summary', {}, 'Change'), h('div', { cls: 'stack' }, field('What', `title-${i}`, x.title), choose('Put it in', `type-${i}`, x.type, WHERE), at, time));
-      const draw = () => { const y = moved(x, i, Object.fromEntries(new FormData(more.closest('form'))), soon); name.textContent = y.title; at.hidden = y.type === 'note'; time.hidden = y.type !== 'plan'; tell(y); };
-      more.addEventListener('input', draw); at.hidden = x.type === 'note'; time.hidden = x.type !== 'plan'; body.push(more);
+      const more = h('details', {}, h('summary', {}, 'Change'), h('div', { cls: 'stack' }, field('What', `title-${i}`, x.title), choose('Put it in', `type-${i}`, x.week ? 'week' : x.type, WHERE), at, time));
+      const draw = () => { const y = moved(x, i, Object.fromEntries(new FormData(more.closest('form'))), soon); name.textContent = y.title; at.hidden = y.type === 'note' || Boolean(y.week); time.hidden = y.type !== 'plan'; tell(y); };
+      more.addEventListener('input', draw); at.hidden = x.type === 'note' || Boolean(x.week); time.hidden = x.type !== 'plan'; body.push(more); if (x.talk) body[0].querySelector('input').addEventListener('change', draw);
     }
     return h('div', { cls: 'chg' }, body);
   };
-  const skips = items.some((x) => x.type === 'skip' && !x.moved), energy = String(got.energy || old.energy || 3);
+  const skips = Boolean(got.why) || items.some((x) => x.type === 'skip' && !x.moved), sure = items.filter((x) => !x.talk).length, energy = String(got.energy || old.energy || 3);
   openSheet('Is this right?', [
     choose(mode === 'close' ? 'Energy today' : 'Energy this morning', 'energy', energy, ENERGY), !got.energy && !old.energy && h('p', { cls: 'soft' }, 'You did not say your energy, so pick it here.'), got.guess && h('p', { cls: 'soft' }, 'Your energy is a guess from how you said it felt.'),
     mode === 'close' ? [field('One win', 'win', got.win || old.win, { rows: 2 }, 'textarea'), field('One miss, and what gets in the way', 'miss', got.miss || old.miss, { rows: 2 }, 'textarea')] : field('The main thing today', 'focus', got.focus || old.focus || items.find((x) => (x.type === 'plan' || x.type === 'task') && x.date === day)?.title, {}),
-    skips && choose('What got in the way? Only if you want to say', 'why', '', [['', 'Skip this'], ...WHY.map((x) => [x, x])]),
-    items.length > 0 ? [h('h3', {}, 'What I’ll fill in'), h('p', { cls: 'soft' }, 'Uncheck anything that is wrong.'), h('div', { cls: 'stack' }, items.map(row))] : text && h('p', { cls: 'soft' }, 'Nothing else to fill in from what you said.')],
+    skips && choose('What got in the way', 'why', got.why || '', [['', 'Skip this'], ...WHY.map((x) => [x, x])]),
+    sure > 0 ? [h('h3', {}, 'What I’ll fill in'), h('p', { cls: 'soft' }, 'Uncheck anything that is wrong.'), h('div', { cls: 'stack' }, items.slice(0, sure).map(row))] : text && h('p', { cls: 'soft' }, 'Nothing else to fill in from what you said.'),
+    known.length > 0 && h('p', { cls: 'soft' }, `Already in Mii: ${[...new Set(known.map((x) => x.title))].join(', ')}.`),
+    items.length > sure && h('details', { cls: 'talk' }, h('summary', {}, `Just talking, not saved as anything, ${items.length - sure}`), h('div', { cls: 'stack' }, items.slice(sure).map((x, i) => row(x, sure + i))))],
     h('button', { cls: 'btn', type: 'button', onclick: () => talkSheet(day, mode, text) }, 'Back'),
     (v) => {
       const picked = items.map((x, i) => {
@@ -355,6 +358,7 @@ function reviewSheet(day, mode, text) {
 }
 /* What he changed under "Change". A plan needs a day; without one it is a task. */
 function moved(x, i, v, soon) {
+  if (v[`type-${i}`] === 'week') return { type: 'task', week: true, title: v[`title-${i}`].trim() || x.title, kind: x.kind || 'self', date: P.addDays(P.weekOf(soon), 6) };
   const type = v[`type-${i}`], title = v[`title-${i}`].trim() || x.title, date = v[`day-${i}`] || (x.date?.length < 10 && (type === 'date' || type === 'goal') ? x.date : ''), s = P.toMin(v[`s-${i}`] || '12:00'), e = P.toMin(v[`e-${i}`] || '12:30');
   return { type, title, kind: x.kind || 'self', date: type === 'goal' ? date : date || soon, ...(type === 'plan' && { s, e: e <= s ? e + 1440 : e }) };
 }
@@ -369,7 +373,7 @@ function applyUpdate(day, mode, items, { text, why, energy, win, miss, focus }) 
   const past = day < n.day, own = items.filter((x) => ['skip', 'done', 'did', 'stop'].includes(x.type) || (x.type === 'add' && !past));
   if (own.length) { applyChange(day, own, { text, why }); const back = lastChange.undo; undo.push(() => back(true)); }
   for (const x of items) {
-    if (x.type === 'task') { if (!openTasks().some((t) => t.title.toLowerCase() === x.title.toLowerCase())) put('taskNotes', NO_NOTES, 'mine', { id: uid(), title: x.title, due_date: x.date, status: 'pending', day: n.day }); }
+    if (x.type === 'task') { if (!openTasks().some((t) => t.title.toLowerCase() === x.title.toLowerCase())) put('taskNotes', NO_NOTES, 'mine', { id: uid(), title: x.title, due_date: x.date, status: 'pending', day: n.day, ...(x.week && { week: true }) }); }
     else if (x.type === 'plan' || (x.type === 'add' && past)) { const on = x.date || n.day, id = uid(); editDay(on, (d) => { ownBlocks(d, on).push({ id, title: x.title, kind: x.kind || 'self', alarm: 'nag', t: P.toHM(x.s), e: P.toHM(x.e) }); }); undo.push(() => editDay(on, (d) => { const b = d.blocks?.find((y) => y.id === id); if (b) b.del = true; })); }
     else if (x.type === 'date') put('milestones', { items: [] }, 'items', { id: uid(), title: x.title, date: x.date, note: '' });
     else if (x.type === 'goal') put('projects', { items: [] }, 'items', { id: uid(), title: x.title, area: 'Personal', status: 'todo', owner: 'me', next: '', by: x.date });
@@ -384,8 +388,10 @@ function applyUpdate(day, mode, items, { text, why, energy, win, miss, focus }) 
     else if (x.type === 'off') { const was = Object.fromEntries(x.blocks.map((id) => [id, dayDoc(x.date).status?.[id] ?? null])); editDay(x.date, (d) => { d.status = { ...d.status, ...Object.fromEntries(x.blocks.map((id) => [id, { s: 'skip', at: null }])) }; }); undo.push(() => editDay(x.date, (d) => { d.status = { ...d.status, ...was }; })); }
     else if (x.type === 'finish') { finishTask(x.id); undo.push(async () => { await setTasks([x.id], 'pending'); loadTables(); }); }
   }
+  /* Closing the day ends whatever was still running, unless he said it goes on. */
+  if (mode === 'close' && !/\b(?:still|keep) (?:coding|working|driving)\b/i.test(text)) { const o = didOn(dayDoc(day)).find((x) => x.e == null); if (o) { editDay(day, (d) => { stopOpen(d, past ? 1440 : n.min, plan(day).blocks); }); undo.push(() => editDay(day, (d) => { const x = d.did.find((y) => y.id === o.id); unsettle(d, o.id); x.e = null; })); } }
   const said = [dayDoc(day)[mode === 'close' ? 'checkin' : 'start']?.text, text].filter(Boolean).join('\n');
-  if (mode === 'close') { dayField(day, 'checkin', { energy, win: win || '', miss: miss || '', text: said }); const was = dayDoc(day).status?.checkin ?? null; editDay(day, (d) => { d.status = { ...d.status, checkin: { s: 'done', at: day === n.day ? n.min : null } }; }); undo.push(() => editDay(day, (d) => { d.status = { ...d.status, checkin: was }; })); }
+  if (mode === 'close') { dayField(day, 'checkin', { energy, win: win || '', miss: miss || '', why, text: said }); const was = dayDoc(day).status?.checkin ?? null; editDay(day, (d) => { d.status = { ...d.status, checkin: { s: 'done', at: day === n.day ? n.min : null } }; }); undo.push(() => editDay(day, (d) => { d.status = { ...d.status, checkin: was }; })); }
   else dayField(day, 'start', { energy, focus: focus || '', text: said, at: n.min });
   lastChange = { day, word: 'Undo that whole update', undo: () => { for (const f of undo.reverse()) f(); lastChange = null; render(); toast('Taken back'); } };
 }
@@ -579,14 +585,14 @@ function taskNote(t) {
     else toast(said);
   });
 }
-const taskRow = (t) => h('div', { cls: 'row' }, h('span', { cls: 'grow' }, t.title, h('span', { cls: 'soft' }, ` ${dateText(t.due_date, { month: 'short', day: 'numeric' })}`), notesFor(t.id).slice(-1).map((n) => h('span', { cls: 'soft', style: 'display:block' }, `Note: ${n.text}`))),
+const taskRow = (t) => h('div', { cls: 'row' }, h('span', { cls: 'grow' }, t.title, h('span', { cls: 'soft' }, t.week ? ' any day this week' : ` ${dateText(t.due_date, { month: 'short', day: 'numeric' })}`), notesFor(t.id).slice(-1).map((n) => h('span', { cls: 'soft', style: 'display:block' }, `Note: ${n.text}`))),
   h('button', { cls: 'btn plain', type: 'button', onclick: () => taskNote(t) }, 'Note'), h('button', { cls: 'btn', type: 'button', onclick: async (e) => { const b = e.target; b.disabled = true; if (!await finishTask(t.id)) b.disabled = false; } }, 'Done'));
 function taskList(all) {
   if (!S.state.session && !S.state.preview) return null;
   if (!tasks && !myTasks().length) return tableError ? h('p', { cls: 'soft' }, `Tasks did not load: ${tableError}`) : null;
-  const list = openTasks(), d = nowT().day, now = list.filter((t) => t.due_date <= d && t.due_date >= P.addDays(d, -3)), rows = (l) => h('div', { cls: 'list' }, l.map(taskRow));
+  const list = openTasks(), d = nowT().day, soon = (t) => t.week && t.due_date > d && P.weekOf(t.due_date) === P.weekOf(d), now = list.filter((t) => soon(t) || t.due_date <= d && t.due_date >= P.addDays(d, -3)), rows = (l) => h('div', { cls: 'list' }, l.map(taskRow));
   if (!all) return fold('tasks', `Tasks, ${now.length}`, now.length ? [rows(now.slice(0, 5)), list.length > Math.min(5, now.length) && h('div', {}, h('button', { cls: 'btn plain', type: 'button', style: 'padding-inline:0', onclick: () => { tab = 'goals'; folds = { ...folds, alltasks: true }; render(); $('fold-alltasks')?.scrollIntoView(); } }, `See all ${list.length}`))] : h('p', { cls: 'soft' }, 'Nothing due today.'));
-  const next = list.filter((t) => t.due_date > d).reverse(), older = list.filter((t) => t.due_date < P.addDays(d, -3)), gone = (taskDoc().cleared || []).filter((x) => !x.back && x.day >= P.addDays(d, -30)).reverse();
+  const next = list.filter((t) => t.due_date > d && !soon(t)).reverse(), older = list.filter((t) => t.due_date < P.addDays(d, -3)), gone = (taskDoc().cleared || []).filter((x) => !x.back && x.day >= P.addDays(d, -30)).reverse();
   return fold('alltasks', `Every open task, ${list.length}`, [
     [['now', 'Due now', now], ['next', 'Coming up', next], ['older', 'Older', older, true]].filter(([, , l]) => l.length).map(([id, name, l, shut]) => fold('task-' + id, `${name}, ${l.length}`, rows(l), { small: true, shut })),
     gone.length > 0 && fold('task-gone', `Cleared by itself, ${gone.length}`, h('div', { cls: 'list' }, gone.map((x) => h('div', { cls: 'row' }, h('span', { cls: 'grow' }, x.title, h('span', { cls: 'soft', style: 'display:block' }, x.why)), h('button', { cls: 'btn', type: 'button', onclick: (e) => { e.target.disabled = true; putBack(x); } }, 'Put back')))), { small: true, shut: true }),
