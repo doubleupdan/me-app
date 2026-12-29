@@ -161,3 +161,5 @@ export async function enablePush() {
   const { error } = await client.from('push_subscriptions').upsert({ endpoint: j.endpoint, user_id: state.session.user.id, p256dh: j.keys.p256dh, auth: j.keys.auth, device: navigator.userAgent.slice(0, 200) });
   if (error) throw error;
 }
+/* Shown right after alarms are switched on, so he sees and hears one without waiting. */
+export async function testPush() { const reg = await navigator.serviceWorker.ready; await reg.showNotification('Alarms are on', { body: 'This is a test from Mii. Your reminders will look like this.', tag: 'mii-test', icon: 'icons/icon-192.png', badge: 'icons/badge.png' }); }

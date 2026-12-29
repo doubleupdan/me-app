@@ -1,4 +1,4 @@
-const V = 'mii-24';
+const V = 'mii-25';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'plan.js', 'bank.js', 'tasks.js', 'did.js', 'change.js', 'update.js', 'inbox.js', 'history.js', 'web.js', 'patterns.js', 'store.js', 'alarm.js', 'voice.js', 'times.js', 'story.js', 'config.js', 'manifest.webmanifest', 'vendor/supabase.js', 'vendor/bricolage.woff2', 'icons/icon-192.png', 'icons/badge.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(V).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== V).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });

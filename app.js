@@ -1229,9 +1229,9 @@ function gate() {
   return form;
 }
 function banner() {
-  const can = !S.state.preview && S.state.session && S.pushState() === 'default';
-  return h('div', { cls: 'row wrap' }, h('span', { cls: 'soft grow' }, S.state.preview ? 'Preview on this computer. Nothing here is saved online.' : !S.state.preview && S.needsHomeScreen() ? 'For alarms on iPhone: tap Share, then Add to Home Screen, and open Mii from there.' : S.state.error ? `Not syncing: ${S.state.error}` : !S.state.online ? 'Offline. Changes save here and sync later.' : ''),
-    can && h('button', { cls: 'btn main', type: 'button', onclick: async (e) => { e.target.disabled = true; try { await S.enablePush(); toast('Alarms are on for this device'); } catch (err) { toast(err.message); } render(); } }, 'Turn on alarms'),
+  const can = !S.state.preview && S.state.session && S.pushState() === 'default', blocked = !S.state.preview && S.state.session && S.pushState() === 'denied';
+  return h('div', { cls: 'row wrap' }, h('span', { cls: 'soft grow' }, S.state.preview ? 'Preview on this computer. Nothing here is saved online.' : !S.state.preview && S.needsHomeScreen() ? 'For alarms on iPhone: tap Share, then Add to Home Screen, and open Mii from there.' : S.state.error ? `Not syncing: ${S.state.error}` : !S.state.online ? 'Offline. Changes save here and sync later.' : blocked ? 'Reminders are blocked on this device. On iPhone, open Settings, Notifications, Mii, and turn on Allow Notifications.' : ''),
+    can && h('button', { cls: 'btn main', type: 'button', onclick: async (e) => { e.target.disabled = true; try { await S.enablePush(); toast('Alarms are on for this device'); S.testPush().catch(() => {}); } catch (err) { toast(err.message); } render(); } }, 'Turn on alarms'),
     installer && h('button', { cls: 'btn', type: 'button', onclick: async () => { const x = installer; installer = null; await x.prompt(); render(); } }, 'Install Mii, so the alarm needs no tap'),
     h('button', { cls: 'btn plain', type: 'button', onclick: () => setupSheet(false) }, 'Settings'));
 }
