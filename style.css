@@ -197,3 +197,7 @@ input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--sun); flex
 }
 @media (max-width: 959px) { .split { display: grid; gap: 22px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+.talk { min-width: 96px; } .talk[aria-pressed=true], .blob.mic { background: var(--bad); color: #2a0a08; border-color: transparent; }
+.blob.mic { width: 68px; height: 68px; } .blob.mic svg { width: 32px; height: 32px; }
+.mute { display: grid; gap: 2px; width: 100%; text-align: left; padding: 14px 16px; margin-bottom: 12px; border: 0; border-radius: 16px; background: var(--bad); color: #2a0a08; font: inherit; cursor: pointer; }
+#bubble:not(:has(.pop)) { grid-auto-flow: column; align-items: center; }

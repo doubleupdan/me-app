@@ -1,6 +1,7 @@
 import * as P from './plan.js';
 import * as S from './store.js';
 import * as A from './alarm.js';
+import * as V from './voice.js';
 import * as B from './bank.js';
 import { didOn, readDay, record, settle, stopOpen, unsettle } from './did.js';
 import { readChange } from './change.js';
@@ -201,34 +202,41 @@ function noteDay(text) {
 /* ---------- change of plans: he talks, checks what was understood, then saves ---------- */
 let lastChange = null;
 const Hear = window.SpeechRecognition || window.webkitSpeechRecognition;
-function micButton(box, say) {
+const NAMES = () => ['Maghbu', 'Mii', 'Lyft', 'Skyro', 'Apex OS', ...Object.values(settings()?.names || {})].filter((x) => typeof x === 'string').map((x) => new window.SpeechRecognitionPhrase(x, 5));
+function micButton(box, say, inSheet = true) {
   if (!Hear) return null;
-  let r = null, on = false, quiet = 0;
-  const show = () => { btn.textContent = on ? 'Stop' : 'Talk'; btn.setAttribute('aria-pressed', String(on)); };
-  const stop = (drop) => { const x = r; r = null; on = false; if (x) { x.drop = drop === true; x.stop(); } show(); };
-  const listen = () => {
-    const mine = r = new Hear(), base = box.value.trim(); let heard = false;
-    mine.lang = 'en-US'; mine.continuous = true; mine.interimResults = true;
-    mine.onresult = (e) => { if (!box.isConnected || mine.drop) return; heard = true; quiet = 0; box.value = [base, [...e.results].map((x) => x[0].transcript.trim()).join(' ')].filter(Boolean).join(' '); box.scrollTop = box.scrollHeight; };
-    mine.onerror = (e) => { if (e.error === 'aborted' || e.error === 'no-speech' || r !== mine) return; r = null; on = false; show(); say(e.error === 'not-allowed' || e.error === 'service-not-allowed' ? 'The microphone is blocked. Allow it for Mii in the browser, or type it.' : 'Voice did not work just now. Type it, or use the microphone on your keyboard.'); };
-    /* The browser stops by itself after a pause, so start again until he taps Stop. */
-    mine.onend = () => { if (r !== mine) return; r = null; if (on && box.isConnected && (heard || ++quiet < 4)) { try { listen(); return; } catch { /* falls through */ } } on = false; show(); if (!heard) say('I stopped listening because it was quiet. Tap Talk to go on.'); };
-    mine.start();
+  const btn = h('button', { cls: 'btn talk', type: 'button', 'aria-pressed': 'false', onclick: () => { if (mic.isOn()) mic.stop(); else mic.go(); } }, 'Talk');
+  const mic = V.listener({ Hear, say, here: () => box.isConnected, get: () => box.value, put: (t) => { box.value = t; box.scrollTop = box.scrollHeight; box.dispatchEvent(new Event('heard')); }, local: V.fastOn, phrases: NAMES,
+    show: (on) => { btn.textContent = on ? 'Stop' : 'Talk'; btn.setAttribute('aria-pressed', String(on)); } });
+  box.addEventListener('input', () => { if (mic.isOn()) { mic.stop(true); say('You are typing now. Tap Talk to go back to your voice.'); } });
+  if (inSheet) sheet.addEventListener('close', () => mic.stop(true), { once: true });
+  return { btn, ...mic };
+}
+/* Waits for the last words, then carries on, unless he closed the box meanwhile. */
+const afterTalk = (mic, box, fn) => { const go = () => { if (box.isConnected && box.closest('dialog')?.open !== false) fn(box.value.trim()); }; if (mic) mic.finish().then(go); else go(); };
+/* On-device voice: faster, and it downloads once, only when he asks. */
+function voiceChoice() {
+  const out = h('div', { cls: 'row wrap', hidden: true }); if (!Hear) return out;
+  const draw = (state, note) => {
+    if (state !== 'available' && state !== 'downloadable') { out.hidden = !note; out.replaceChildren(h('span', { cls: 'soft' }, note || '')); return; }
+    const on = state === 'available' && V.fastOn(); out.hidden = false;
+    const b = h('button', { cls: 'btn', type: 'button', onclick: async () => {
+      if (on) { V.setFast(false); draw(state); return; }
+      if (state === 'downloadable') { b.disabled = true; b.textContent = 'Downloading…'; if (!await V.getFast(Hear)) { draw(state, 'The download did not work. Your normal voice still does.'); return; } }
+      V.setFast(true); draw('available');
+    } }, on ? 'Go back to normal voice' : state === 'available' ? 'Use fast voice' : 'Download fast voice');
+    out.replaceChildren(b, h('span', { cls: 'soft grow' }, note || (on ? 'Fast voice is on. What you say stays on this computer.' : 'Runs on this computer, so words show up sooner. It may mishear more, and you can switch back.')));
   };
-  const go = () => { if (on) return; on = true; quiet = 0; try { listen(); say('Listening. Take your time, pauses are fine. You can type too.'); } catch { r = null; on = false; say('Voice did not start. Type it instead.'); } show(); };
-  const btn = h('button', { cls: 'btn', type: 'button', 'aria-pressed': 'false', onclick: () => { if (on) stop(); else go(); } }, 'Talk');
-  box.addEventListener('input', () => { if (on) { stop(true); say('You are typing now. Tap Talk to go back to your voice.'); } });
-  sheet.addEventListener('close', stop, { once: true });
-  return { btn, stop, go };
+  V.fastState(Hear).then((s) => draw(s)); return out;
 }
 function changeSheet(day, text = '') {
   const box = h('textarea', { name: 'text', rows: 5, value: text, required: true, 'aria-label': 'What changed', placeholder: `Didn’t drive, still coding. Walked ${NAME('dog')} and she’s been fed.` });
   const line = h('p', { cls: 'soft', role: 'status' }, Hear ? 'Tap Talk and say what really happened, or type it. Your browser’s voice service turns it into text.' : 'Say it with the microphone on your keyboard, or type it.');
   const mic = micButton(box, (t) => { line.textContent = t; });
-  openSheet('Change of plans', [line, h('div', { cls: 'say' }, box)], mic?.btn, (v) => {
-    mic?.stop(); const n = nowT(), got = readChange(v.text, { min: n.min, names: settings().names, blocks: plan(day).blocks, did: didOn(dayDoc(day)) });
-    if (!got.items.length) { line.textContent = 'I could not tell what changed. Try naming the thing, like “didn’t drive” or “walked the dog at 8”.'; return false; }
-    checkSheet(day, v.text, got); return false;
+  openSheet('Change of plans', [line, h('div', { cls: 'say' }, box)], mic?.btn, () => { afterTalk(mic, box, (text) => {
+    const n = nowT(), got = readChange(text, { min: n.min, names: settings().names, blocks: plan(day).blocks, did: didOn(dayDoc(day)) });
+    if (!got.items.length) { line.textContent = 'I could not tell what changed. Try naming the thing, like “didn’t drive” or “walked the dog at 8”.'; return; }
+    checkSheet(day, text, got); }); return false;
   }, 'Next');
   box.focus();
 }
@@ -311,7 +319,7 @@ function talkSheet(day, mode, text = '') {
   const w = TALK[mode], box = h('textarea', { name: 'text', rows: 9, value: text, 'aria-label': w.ask, placeholder: w.eg });
   const line = h('p', { cls: 'soft', role: 'status' }, Hear ? 'Tap Talk, or type it.' : 'Type it, or use the microphone on your keyboard.');
   const mic = micButton(box, (t) => { line.textContent = t; });
-  openSheet(w.title, [h('p', {}, w.hint), h('div', { cls: 'say big' }, box), line, Hear && h('p', { cls: 'soft' }, 'Your browser’s voice service turns what you say into text.')], mic?.btn, (v) => { mic?.stop(true); reviewSheet(day, mode, v.text.trim()); return false; }, 'Next');
+  openSheet(w.title, [h('p', {}, w.hint), h('div', { cls: 'say big' }, box), line, Hear && h('p', { cls: 'soft' }, 'Your browser’s voice service turns what you say into text.')], mic?.btn, () => { afterTalk(mic, box, (t) => reviewSheet(day, mode, t)); return false; }, 'Next');
   box.focus(); if (!text) mic?.go();
 }
 const WHERE = [['task', 'Task list'], ['week', 'This week, any day'], ['plan', 'That day’s plan'], ['date', 'Dates coming up'], ['goal', 'What we’re working on'], ['note', 'Just a note']];
@@ -1062,9 +1070,12 @@ function familyTab() {
 
 /* ---------- Maghbu ---------- */
 let who = 'maghbu', chatLog = [], thinking = false;
+const MIC_ICON = 'M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4M9 21h6';
 const CHAT_ICON = 'M4 5h16v11H9l-5 4z';
 const canTalk = () => settings() && (S.state.preview || S.state.session);
-const talkTo = (id) => { who = id; render(); };
+const drafts = { maghbu: '', claude: '' };
+let chatMic = null;
+const talkTo = (id) => { chatMic?.stop(true); who = id; bubbleKey = ''; render(); };
 const chatPick = () => h('div', { cls: 'row wrap' }, [['maghbu', 'Talk to Maghbu'], ['claude', 'Change the app']].map(([id, label]) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(who === id), onclick: () => talkTo(id) }, label)));
 const chatHelp = () => (who === 'claude' ? 'Notes wait here until you tell Claude Code “check my app notes”. Answers show up under each one.' : 'Say what you did and when, any time of day, and your schedule updates to match. “I’m driving now” starts something and “I’m done” ends it. You can ask Maghbu anything else too.');
 const chatList = () => [who === 'claude' ? HAVE(S.get('notes', { items: [] }).items).slice(-20).map((n) => [h('div', { cls: 'msg me' }, n.text), h('div', { cls: 'msg' }, n.reply || (n.status === 'done' ? 'Done.' : 'Waiting for Claude Code.'))]) : chatLog.map((m) => h('div', { cls: `msg ${m[0] === 'me' ? 'me' : ''}` }, m[1], m[2] && h('button', { cls: 'btn plain', type: 'button', onclick: () => { m[2](); m[1] = 'Taken back. Your day is how it was.'; m[2] = null; render(); } }, 'Undo'))),
@@ -1079,47 +1090,54 @@ async function sendChat(text) {
   thinking = false; render();
 }
 function chatBox() {
-  const box = h('textarea', { 'aria-label': who === 'claude' ? 'Message for Claude Code' : 'Message for Maghbu', placeholder: who === 'claude' ? 'What should change in the app or the routine?' : 'Took a nap from 12:30 to 5 PM' });
-  const send = () => { const text = box.value.trim(); if (!text || thinking) return; box.value = ''; if (!bubble) box.blur(); sendChat(text); };
+  const mine = who, box = h('textarea', { value: drafts[mine], 'aria-label': who === 'claude' ? 'Message for Claude Code' : 'Message for Maghbu', placeholder: who === 'claude' ? 'What should change in the app or the routine?' : 'Took a nap from 12:30 to 5 PM' });
+  const line = h('p', { cls: 'soft', role: 'status' }), keep = () => { drafts[mine] = box.value; };
+  const mic = chatMic = micButton(box, (t) => { line.textContent = t; }, false);
+  let sending = false;
+  const send = () => { if (thinking || sending) return; sending = true; afterTalk(mic, box, (text) => { sending = false; if (!text) { line.textContent = 'Nothing to send yet.'; return; } box.value = drafts[mine] = line.textContent = ''; if (!bubble) box.blur(); sendChat(text); }); };
+  box.addEventListener('input', keep); box.addEventListener('heard', keep);
   /* With a keyboard, Enter sends and Shift with Enter starts a new line. */
   box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); send(); } });
-  return h('div', { cls: 'say' }, box, h('button', { cls: 'btn main', type: 'button', onclick: send, disabled: thinking }, who === 'claude' ? 'Save note' : 'Send'));
+  return h('div', { cls: 'say' }, box, line, h('div', { cls: 'row' }, mic?.btn, h('button', { cls: 'btn main grow send', type: 'button', onclick: send, disabled: thinking }, who === 'claude' ? 'Save note' : 'Send')));
 }
-const talkTab = () => h('div', { cls: 'cols', style: 'max-width:640px' }, h('h1', {}, 'Maghbu'), chatPick(), h('p', { cls: 'soft' }, chatHelp()), h('div', { cls: 'msgs' }, chatList()), chatBox());
+const talkTab = () => h('div', { cls: 'cols', style: 'max-width:640px' }, h('h1', {}, 'Maghbu'), chatPick(), h('p', { cls: 'soft' }, chatHelp()), h('div', { cls: 'msgs' }, chatList()), chatBox(), voiceChoice());
 /* The same chat in a bubble, on every other page. What he is typing stays put while the rest redraws. */
 let bubble = false, unread = false, bubbleKey = '';
-function popBubble(on) { bubble = on; if (on) unread = false; bubbleKey = ''; drawBubble(); const el = $('bubble').querySelector(on ? 'textarea' : '.blob'); if (!on || matchMedia('(pointer: fine)').matches) el?.focus(); }
+function popBubble(on, talk) { if (!on) chatMic?.stop(true); bubble = on; if (on) unread = false; bubbleKey = ''; drawBubble(); const el = $('bubble').querySelector(on ? 'textarea' : '.blob'); if (!on || matchMedia('(pointer: fine)').matches) el?.focus(); if (on && talk) chatMic?.go(); }
 function drawBubble() {
-  const el = $('bubble'), key = [bubble, unread, who].join(); el.hidden = !canTalk() || tab === 'talk'; if (el.hidden) { bubble = false; bubbleKey = ''; el.replaceChildren(); return; }
+  const el = $('bubble'), key = [bubble, unread, who].join(); el.hidden = !canTalk() || tab === 'talk'; if (el.hidden) { if (bubble) chatMic?.stop(true); bubble = false; bubbleKey = ''; el.replaceChildren(); return; }
   if (key !== bubbleKey) {
-    const old = el.querySelector('textarea')?.value || '', icon = svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, svg('path', { d: bubble ? 'M6 6l12 12M18 6L6 18' : CHAT_ICON }));
-    el.replaceChildren(...[bubble && h('section', { cls: 'pop', role: 'dialog', 'aria-label': 'Maghbu' }, h('h2', {}, 'Maghbu'), chatPick(), h('div', { cls: 'msgs' }), chatBox()), h('button', { cls: 'blob', type: 'button', 'aria-expanded': String(bubble), 'aria-label': bubble ? 'Close Maghbu' : unread ? 'Open Maghbu, new answer' : 'Open Maghbu', onclick: () => popBubble(!bubble) }, icon, unread && h('i', { 'aria-hidden': 'true' }))].filter(Boolean));
-    if (bubble && old) el.querySelector('textarea').value = old;
+    const icon = svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, svg('path', { d: bubble ? 'M6 6l12 12M18 6L6 18' : CHAT_ICON }));
+    el.replaceChildren(...[bubble && h('section', { cls: 'pop', role: 'dialog', 'aria-label': 'Maghbu' }, h('h2', {}, 'Maghbu'), chatPick(), h('div', { cls: 'msgs' }), chatBox()), !bubble && Hear && h('button', { cls: 'blob mic', type: 'button', 'aria-label': 'Talk to Maghbu', onclick: () => { who = 'maghbu'; popBubble(true, true); } }, svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, svg('path', { d: MIC_ICON }))), h('button', { cls: 'blob', type: 'button', 'aria-expanded': String(bubble), 'aria-label': bubble ? 'Close Maghbu' : unread ? 'Open Maghbu, new answer' : 'Open Maghbu', onclick: () => popBubble(!bubble) }, icon, unread && h('i', { 'aria-hidden': 'true' }))].filter(Boolean));
     bubbleKey = key;
   }
   if (!bubble) return;
   const list = el.querySelector('.msgs'), items = chatList().flat(3).filter(Boolean), more = items.length !== +list.dataset.n;
   list.replaceChildren(...(items.length ? items : [h('p', { cls: 'soft' }, chatHelp())])); list.dataset.n = items.length;
   if (more) list.scrollTop = list.scrollHeight;
-  el.querySelector('.say .btn').disabled = thinking;
+  el.querySelector('.say .send').disabled = thinking;
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && bubble && !sheet.open) popBubble(false); });
 
 /* ---------- alarms while the app is open ---------- */
 const rung = new Set();
 function showAlarm(b, day) {
-  const el = $('alarm'), audible = A.ring();
+  const el = $('alarm'), quiet = h('p', { cls: 'soft', style: 'color:inherit', role: 'status' });
+  A.ring().then((ok) => { quiet.textContent = ok || el.hidden ? '' : 'The browser is keeping Mii silent. Tap anywhere for sound.'; });
   const face = h('div', { cls: 'clock' }, clock(nowT().min).replace(/ .M/, ''));
   el.replaceChildren(face, h('h1', {}, b.title), h('p', {}, b.say || b.note || ''),
     h('button', { cls: 'btn', type: 'button', onclick: () => { bedside(false); if (b.kind === 'lyft' || b.kind === 'trade' || b.kind === 'code') { check(day, b.id, 'start'); toast('Go.'); } else finish(day, b); } }, b.ask ? 'Answer' : b.id === 'wake' ? 'I’m up' : 'On it'),
     h('button', { cls: 'btn plain', type: 'button', onclick: () => check(day, b.id, 'snooze', { until: nowT().min + (b.id === 'wake' ? 5 : 10) }) }, b.id === 'wake' ? '5 more minutes' : 'In 10 minutes'),
-    !audible && h('p', { cls: 'soft', style: 'color:inherit' }, 'Sound is off until you tap the screen once.'));
+    quiet);
   el.hidden = false; el.querySelector('button').focus();
 }
+let ticked = null;
 function tick() {
   if (!settings()) return;
   const n = nowT(), p = plan(n.day);
-  for (const x of P.duePings(p, n.min, 1)) {
+  /* A window in the background, or a computer that dozed off, can skip minutes. Ring for those too. */
+  const gap = ticked?.day === n.day ? Math.min(30, Math.max(1, n.min - ticked.min)) : 1; ticked = { day: n.day, min: n.min };
+  for (const x of P.duePings(p, n.min, gap).sort((a, b) => (a.level === 'wake') - (b.level === 'wake'))) {
     const key = n.day + x.tag; if (rung.has(key)) continue; rung.add(key);
     const b = p.blocks.find((y) => y.id === x.id);
     if (x.tag.endsWith(':end')) { if (!sheet.open) finish(n.day, b); }
@@ -1133,10 +1151,11 @@ function bedside(on) {
   const el = $('bedside');
   if (!on) { el.hidden = true; el.replaceChildren(); A.keepAwake(false); return; }
   A.arm();
+  const heard = h('p', {}, ''), test = h('button', { cls: 'btn', type: 'button', onclick: async () => { const ok = await A.ring(); heard.textContent = ok ? 'If you hear this, the alarm will sound.' : 'The browser blocked the sound. Tap the button again.'; setTimeout(() => { if ($('alarm').hidden) A.hush(); }, 4000); } }, 'Hear the alarm');
   const n = nowT(), wakeToday = plan(n.day).blocks.find((b) => b.alarm === 'wake' && b.start > n.min), wake = wakeToday || plan(P.addDays(n.day, 1)).blocks.find((b) => b.alarm === 'wake');
   const status = h('p', {}, '');
-  el.replaceChildren(h('div', { cls: 'clock' }, clock(n.min).replace(/ .M/, '')), h('p', {}, wake ? `Alarm at ${clock(wake.start)}` : 'No wake-up alarm on the next day'), status,
-    h('div', { cls: 'row wrap' }, wake && h('button', { cls: 'btn', type: 'button', onclick: () => { const on = wakeToday ? n.day : P.addDays(n.day, 1); blockSheet(on, wake, plan(on).facts.type); sheet.addEventListener('close', () => { if (!el.hidden) bedside(true); }, { once: true }); } }, 'Change the time'), h('button', { cls: 'btn', type: 'button', onclick: () => bedside(false) }, 'Close')));
+  el.replaceChildren(h('div', { cls: 'clock' }, clock(n.min).replace(/ .M/, '')), h('p', {}, wake ? `Alarm at ${clock(wake.start)}` : 'No wake-up alarm on the next day'), status, heard,
+    h('div', { cls: 'row wrap' }, test, wake && h('button', { cls: 'btn', type: 'button', onclick: () => { const on = wakeToday ? n.day : P.addDays(n.day, 1); blockSheet(on, wake, plan(on).facts.type); sheet.addEventListener('close', () => { if (!el.hidden) bedside(true); }, { once: true }); } }, 'Change the time'), h('button', { cls: 'btn', type: 'button', onclick: () => bedside(false) }, 'Close')));
   el.querySelector('.btn:last-child').focus();
   el.hidden = false;
   A.keepAwake(true).then((ok) => { status.textContent = ok ? 'Leave this open, plugged in, volume up.' : 'This device will not keep the screen on, so use your phone’s own alarm too.'; });
@@ -1163,7 +1182,7 @@ function drawNav() {
   $('nav').replaceChildren(...Object.entries(TABS).map(([id, [label, , d]]) => {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); path.setAttribute('d', d); svg.append(path);
-    return h('button', { type: 'button', 'aria-current': tab === id ? 'page' : null, onclick: () => { if (id === 'alarm') { bedside(true); return; } tab = id; dayShown = null; person = null; scrollTo(0, 0); render(); } }, svg, label);
+    return h('button', { type: 'button', 'aria-current': tab === id ? 'page' : null, onclick: () => { chatMic?.stop(true); if (id === 'alarm') { bedside(true); return; } tab = id; dayShown = null; person = null; scrollTo(0, 0); render(); } }, svg, label);
   }));
 }
 function gate() {
@@ -1179,35 +1198,43 @@ function banner() {
   const can = !S.state.preview && S.state.session && S.pushState() === 'default';
   return h('div', { cls: 'row wrap' }, h('span', { cls: 'soft grow' }, S.state.preview ? 'Preview on this computer. Nothing here is saved online.' : !S.state.preview && S.needsHomeScreen() ? 'For alarms on iPhone: tap Share, then Add to Home Screen, and open Mii from there.' : S.state.error ? `Not syncing: ${S.state.error}` : !S.state.online ? 'Offline. Changes save here and sync later.' : ''),
     can && h('button', { cls: 'btn main', type: 'button', onclick: async (e) => { e.target.disabled = true; try { await S.enablePush(); toast('Alarms are on for this device'); } catch (err) { toast(err.message); } render(); } }, 'Turn on alarms'),
+    installer && h('button', { cls: 'btn', type: 'button', onclick: async () => { const x = installer; installer = null; await x.prompt(); render(); } }, 'Install Mii, so the alarm needs no tap'),
     h('button', { cls: 'btn plain', type: 'button', onclick: () => setupSheet(false) }, 'Settings'));
 }
 function render() {
   drawBubble();
   const main = $('main'), a = document.activeElement;
-  if (sheet.open || (main.contains(a) && /^(TEXTAREA|INPUT)$/.test(a.tagName) && a.value && a.type !== 'time' && settings())) return;
+  if (sheet.open || (tab === 'talk' && V.listening()) || (main.contains(a) && /^(TEXTAREA|INPUT)$/.test(a.tagName) && a.value && a.type !== 'time' && settings())) return;
   if (!S.state.preview && !S.state.session) { $('nav').hidden = true; main.replaceChildren(gate()); return; }
   if (!settings()) { $('nav').hidden = true; main.replaceChildren(h('div', { cls: 'gate' }, h('h1', {}, 'Getting your routine'), h('p', { cls: 'soft' }, S.state.error || 'Your schedule has not arrived yet. This needs the internet the first time.'), h('button', { cls: 'btn main', type: 'button', onclick: () => S.sync() }, 'Try again'))); return; }
   $('nav').hidden = false; drawNav();
-  main.replaceChildren(banner(), TABS[tab][1]());
+  main.replaceChildren(...[!A.ready() && h('button', { cls: 'mute', type: 'button' }, h('strong', {}, 'Alarm sound is off'), h('span', {}, 'Tap here once so your alarm can ring.')), banner()].filter(Boolean), TABS[tab][1]());
 }
 let ticking = false;
 function boot() {
   render();
   if (!settings()) return;
   if (settings().needsSetup) setupSheet(true);
-  loadTables(); loadBank(); tick(); S.renewPush(); setTimeout(loadInbox, 15000);
+  A.check(); loadTables(); loadBank(); tick(); S.renewPush(); setTimeout(loadInbox, 15000);
   if (!ticking) { ticking = true; setInterval(tick, 5000); setInterval(render, 30000); setInterval(loadInbox, 300000); document.addEventListener('visibilitychange', () => setTimeout(loadInbox, 15000)); }
 }
 function openBlock(id) { if (!id || !settings()) return; const d = nowT().day, b = plan(d).blocks.find((x) => x.id === id); if (b && !['done', 'skip', 'start'].includes(b.st?.s)) showAlarm(b, d); }
 
-addEventListener('pointerdown', () => A.arm(), { once: true });
+for (const e of ['pointerdown', 'pointerup', 'keydown']) addEventListener(e, () => A.arm(), { passive: true, capture: true });
+/* A moment later, so the page never shifts under the tap that switched the sound on. */
+A.onReady(() => setTimeout(render, 700));
+let installer = null;
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installer = e; render(); });
+addEventListener('appinstalled', () => { installer = null; toast('Mii is installed. Open it from its own icon.'); render(); });
 S.onChange(() => { if (settings() && !ticking) boot(); else render(); });
 if ('serviceWorker' in navigator) {
   if (!S.canPreview || new URLSearchParams(location.search).has('sw')) navigator.serviceWorker.register('sw.js').then((r) => { const look = () => r.update().catch(() => {}); setInterval(look, 300000); document.addEventListener('visibilitychange', () => { if (!document.hidden) look(); }); });
   /* A new version switches itself on, but never in the middle of something. */
   let had = Boolean(navigator.serviceWorker.controller), touched = Date.now(), waiting = null;
   for (const e of ['pointerdown', 'keydown']) addEventListener(e, () => { touched = Date.now(); }, { passive: true });
-  const busy = () => { const a = document.activeElement; return sheet.open || thinking || $('bubble').querySelector('textarea')?.value || !$('alarm').hidden || !$('bedside').hidden || (/^(TEXTAREA|INPUT)$/.test(a?.tagName) && a.value) || (!document.hidden && Date.now() - touched < 15000); };
+  const busy = () => { const a = document.activeElement; return sheet.open || thinking || V.listening() || drafts.maghbu || drafts.claude || nightSoon() || !$('alarm').hidden || !$('bedside').hidden || (/^(TEXTAREA|INPUT)$/.test(a?.tagName) && a.value) || (!document.hidden && Date.now() - touched < 15000); };
+  /* Restarting can mute the alarm, so never in the hours before it. */
+  const nightSoon = () => { const n = nowT(), w = settings() && plan(n.min > 720 ? P.addDays(n.day, 1) : n.day).blocks.find((b) => b.alarm === 'wake'); if (!w) return false; const left = w.start - n.min + (n.min > 720 ? 1440 : 0); return left > -30 && left < 540; };
   const swap = () => { if (busy()) return; clearInterval(waiting); sessionStorage.setItem('mii-updated', JSON.stringify({ tab, moneyView })); location.reload(); };
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had) { had = true; return; } waiting ||= setInterval(swap, 3000); });
   navigator.serviceWorker.addEventListener('message', (e) => openBlock(e.data?.open));
