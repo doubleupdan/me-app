@@ -6,7 +6,7 @@
   --sky: #1c1b33; --card: #282746; --line: #403e66; --ink: #f6f0e6; --soft: #b6b1cf; --sun: #ffb454; --on-sun: #2a1a05;
   --good: #a9d66b; --bad: #ff9c94;
   --lyft: #ff86cf; --trade: #f2c14e; --code: #7cc4ff; --dog: #a9d66b; --love: #5fd9c5; --bro: #bda4ff; --self: #a9b0c6; --sleep: #7f86b8; --biz: #ff9f72;
-  --p1: #338ced; --p2: #e76624; --p3: #00a888; --p4: #d28e05; --p5: #e24d8b; --p6: #0aac23;
+  --p1: #338ced; --p2: #e76624; --p3: #00a888; --p4: #d28e05; --p5: #e24d8b; --p6: #0aac23; --p7: #9887ef; --p8: #eb6263;
   --head: Bricolage, system-ui, sans-serif;
 }
 /* Daylight: readable in the car with the sun on the screen. */
@@ -15,7 +15,7 @@
   --sky: #dfeaf3; --card: #ffffff; --line: #c3d2de; --ink: #17223a; --soft: #4c5b73; --sun: #b9430c; --on-sun: #ffffff;
   --good: #3f6d10; --bad: #b3261e;
   --lyft: #b8156f; --trade: #8a6100; --code: #0a62a8; --dog: #48740f; --love: #0b7568; --bro: #6446bd; --self: #56617a; --sleep: #5a629c; --biz: #a84512;
-  --p1: #257de0; --p2: #f47230; --p3: #00b894; --p4: #f2a600; --p5: #ee7fac; --p6: #008a17;
+  --p1: #257de0; --p2: #f47230; --p3: #00b894; --p4: #f2a600; --p5: #ee7fac; --p6: #008a17; --p7: #6a4ce2; --p8: #ec4647;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -129,6 +129,7 @@ dialog h2 { font-size: 1.4rem; }
 .part { display: flex; align-items: center; gap: 10px; } .part .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; } .part input:not([type=checkbox]) { width: 92px; flex: none; background: var(--sky); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; min-height: 44px; }
 input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--sun); flex: none; }
 
+:root, :root[data-sky='day'] { --p9: color-mix(in oklab, var(--p1) 55%, var(--ink)); --p10: color-mix(in oklab, var(--p2) 55%, var(--ink)); --p11: color-mix(in oklab, var(--p3) 55%, var(--ink)); --p12: color-mix(in oklab, var(--p4) 55%, var(--ink)); --p13: color-mix(in oklab, var(--p5) 55%, var(--ink)); --p14: color-mix(in oklab, var(--p6) 55%, var(--ink)); --p15: color-mix(in oklab, var(--p7) 55%, var(--ink)); --p16: color-mix(in oklab, var(--p8) 55%, var(--ink)); }
 .pie { background: var(--card); border-radius: 20px; padding: 18px; display: grid; gap: 4px 18px; container-type: inline-size; }
 .pie svg { width: min(100%, 220px); margin: 10px auto; display: block; }
 .pie svg > * { fill: var(--c); stroke: var(--card); stroke-width: 2.5; stroke-linejoin: round; cursor: pointer; }

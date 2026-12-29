@@ -56,10 +56,10 @@ export function loanTaken(x, m) {
   return { done, open };
 }
 
-/* Slices for a pie: start and share of each, as parts of 1. Past `max`, the smallest are folded into one. */
-export function slices(list, max = 6) {
-  const all = list.filter((x) => x.value > 0), total = all.reduce((n, x) => n + x.value, 0); if (!total) return [];
-  let use = all;
-  if (all.length > max) { const big = [...all].sort((a, b) => b.value - a.value), rest = big.slice(max - 1); use = [...big.slice(0, max - 1), { name: `Everything else, ${rest.length} things`, color: 'self', value: rest.reduce((n, x) => n + x.value, 0) }]; }
-  let at = 0; return use.map((x) => { const y = { ...x, from: at, share: x.value / total }; at += y.share; return y; });
+/* Slices for a pie: start and share of each, as parts of 1. Every item keeps its own slice. */
+export function slices(list) {
+  const all = list.filter((x) => x.value > 0), total = all.reduce((n, x) => n + x.value, 0);
+  let at = 0; return all.map((x) => { const y = { ...x, from: at, share: x.value / total }; at += y.share; return y; });
 }
+/* Which budget something is in. Until he picks one, pesos are the Philippines and dollars are America. */
+export const bookOf = (x) => x.book || (x.cur === 'PHP' ? 'ph' : 'us');
