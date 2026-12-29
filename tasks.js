@@ -64,7 +64,7 @@ export function dateIn(date, day) {
   const n = +date.slice(0, 4) * 12 + +date.slice(5, 7) - now; return n <= 0 ? 'this month' : n === 1 ? 'next month' : `${n} months`;
 }
 export function loanTaken(x, m) {
-  const left = Math.max(0, (x.amount || 0) - (x.paid || 0)), done = Object.keys(x.months || {}).filter((k) => (x.early?.[k] || k) === m).reduce((n, k) => n + (x.months[k] || 0), 0);
+  const left = Math.max(0, (x.amount || 0) - (x.paid || 0)), done = Object.keys(x.months || {}).filter((k) => (x.early?.[k] || k) === m).reduce((n, k) => n + (x.months[k] || 0), 0) + (x.log || []).filter((p) => p.day.slice(0, 7) === m).reduce((n, p) => n + p.amount, 0);
   const open = x.monthly && !x.months?.[m] && !(x.start > m) ? Math.min(x.monthly, left) : 0;
   return { done, open };
 }

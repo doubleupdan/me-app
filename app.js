@@ -4,7 +4,9 @@ import * as A from './alarm.js';
 import * as B from './bank.js';
 import { didOn, readDay, record, settle, stopOpen, unsettle } from './did.js';
 import { readChange } from './change.js';
-import { billCost, billTaken, byDate, dateIn, stillAhead, loanTaken, payState, tidy, slices, bookOf } from './tasks.js';
+import { addMonth, billCost, billTaken, byDate, dateIn, stillAhead, loanTaken, payState, tidy, slices, bookOf } from './tasks.js';
+import { spending, periodOf, periods, breakdown } from './history.js';
+import { web, homeOf, groupsOf, circleNames, links } from './web.js';
 
 /* ---------- small helpers ---------- */
 const $ = (id) => document.getElementById(id);
@@ -108,17 +110,19 @@ function moneySheet(e = {}) {
       compound: () => [h('div', { cls: 'two' }, field('Points or pips, minus if you lost', 'points', e.points, { ...NUM, required: true }), choose('On', 'unit', e.unit || 'gold', [['gold', 'Gold, 0.01 lots'], ['forex', 'Forex, 0.1 lots']])), field('Result in dollars', 'amount', e.amount, NUM)],
       personal: () => [field('Result in dollars, minus if you lost', 'amount', e.amount, { ...NUM, required: true })],
       other: () => [field('Amount ($)', 'amount', e.amount, { ...NUM, required: true })],
-      spent: () => [h('div', { cls: 'two' }, field('Amount ($)', 'amount', e.amount, { ...NUM, required: true, min: 0 }), choose('On', 'cat', e.cat || '', [...budget().limits.map((x) => [x.id, x.title]), ['', 'Something else']]))],
+      spent: () => [h('div', { cls: 'two' }, field('Amount', 'amount', e.php ?? e.amount, { ...NUM, required: true, min: 0 }), choose('Money', 'cur', e.php != null || (!e.id && budget().limits.find((x) => x.id === e.cat)?.cur === 'PHP') ? 'PHP' : 'USD', CUR)), !e.extra && choose('On', 'cat', e.cat || '', [...budget().limits.map((x) => [x.id, x.title]), ['', 'Something else']])].filter(Boolean),
     }[k]());
   };
   kind.addEventListener('change', draw); draw();
   openSheet(e.id ? 'Change entry' : 'Log money', [kind, box, h('div', { cls: 'two' }, field('Day', 'day', day, { type: 'date', required: true }), field('Note', 'note', e.note))],
-    e.id && h('button', { cls: 'btn', type: 'button', onclick: () => { S.update('money:' + day.slice(0, 7), [], (l) => { l.find((x) => x.id === e.id).del = true; }); sheet.close(); } }, 'Delete'),
+    e.id && h('button', { cls: 'btn', type: 'button', onclick: () => { S.update('money:' + day.slice(0, 7), [], (l) => { l.find((x) => x.id === e.id).del = true; }); if (e.extra) setExtra(e.extra, { got: '' }); sheet.close(); } }, 'Delete'),
     (v) => {
       const row = { id: e.id || uid(), day: v.day, kind: v.kind, note: v.note || '' };
       for (const k of ['amount', 'hours', 'price', 'miles', 'points']) if (v[k] !== undefined && v[k] !== '') row[k] = Number(v[k]);
       if (v.unit) row.unit = v.unit;
       if (v.cat) row.cat = v.cat;
+      if (v.cur === 'PHP') { row.php = row.amount; row.amount = Math.round((row.amount / rate()) * 100) / 100; }
+      if (e.extra) Object.assign(row, { extra: e.extra, book: e.book, biz: e.biz });
       if (e.id && v.day.slice(0, 7) !== day.slice(0, 7)) { S.update('money:' + day.slice(0, 7), [], (l) => { l.find((x) => x.id === e.id).del = true; }); row.id = uid(); }
       S.update('money:' + v.day.slice(0, 7), [], (l) => { const i = l.findIndex((x) => x.id === row.id); if (i < 0) l.push(row); else l[i] = row; });
       toast('Saved');
@@ -461,11 +465,18 @@ function taskList(all) {
 
 /* ---------- Budget ---------- */
 const NO_BUDGET = { bills: [], limits: [], owed: [] };
-const budget = () => { const b = S.get('budget', NO_BUDGET), live = (l) => (l || []).filter((x) => !x.del); const bills = live(b.bills).sort((x, y) => (x.due || 99) - (y.due || 99)); return { bills: bills.filter((x) => !x.later), later: bills.filter((x) => x.later), limits: live(b.limits), owed: live(b.owed) }; };
+const HAVE = (l) => (l || []).filter((x) => !x.del);
+const budget = () => { const b = S.get('budget', NO_BUDGET), live = (l) => (l || []).filter((x) => !x.del); const bills = live(b.bills).sort((x, y) => (x.due || 99) - (y.due || 99)); return { bills: bills.filter((x) => !x.later), later: bills.filter((x) => x.later), limits: live(b.limits).filter((x) => !x.later), limitsLater: live(b.limits).filter((x) => x.later), owed: live(b.owed), extras: live(b.extras), biz: live(b.biz) }; };
 const monthOf = (day) => day.slice(0, 7);
 const CUR = [['USD', 'US dollars'], ['PHP', 'Pesos']];
 const rate = () => S.get('funds')?.rate || 64;
 const inUsd = (x) => usd(x.amount || 0, x.cur, rate());
+/* Pesos always come with the dollars beside them. */
+const both = (n, cur) => money(n, cur) + (cur === 'PHP' && n ? ` (${n / rate() < 1 ? 'under $1' : money(Math.round(n / rate()))})` : '');
+function rateSheet() {
+  const now = h('p', { cls: 'soft' }, 'Checking today’s rate'), form = openSheet('Pesos to a dollar', [field('How many pesos you get for $1', 'rate', rate(), { ...NUM, required: true, min: 1 }), now, h('p', { cls: 'soft' }, h('a', { href: 'https://www.exchangerate-api.com', target: '_blank', rel: 'noopener noreferrer' }, 'Rates By Exchange Rate API'))], null, (v) => { S.update('funds', { items: [] }, (d) => { d.rate = Number(v.rate); }); });
+  fetch('https://open.er-api.com/v6/latest/USD').then((r) => r.json()).then((d) => { const n = Math.round(d.rates.PHP * 100) / 100; now.replaceChildren(`Today’s market rate is ₱${n}. What you really get can be a little different. `, h('button', { cls: 'btn plain', type: 'button', style: 'padding-inline:0', onclick: () => { form.elements.namedItem('rate').value = n; } }, 'Use today’s')); }).catch(() => { now.textContent = 'Today’s rate did not load. Type the one you get.'; });
+}
 const dueDay = (bill, month) => { const last = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 0)).getUTCDate(); return `${month}-${String(Math.min(bill.due || 1, last)).padStart(2, '0')}`; };
 const until = (day) => { const n = P.daysBetween(nowT().day, day); return n < 0 ? `${-n} days late` : n === 0 ? 'due today' : n === 1 ? 'due tomorrow' : `due ${dateText(day, { month: 'short', day: 'numeric' })}`; };
 const cap = (t) => t[0].toUpperCase() + t.slice(1);
@@ -474,28 +485,36 @@ const monthName = (k, o = { month: 'short' }) => dateText(k + '-15', o);
 const payButtons = (st, m, pay, undo) => [st.last && h('button', { cls: 'btn plain', type: 'button', onclick: undo }, 'Undo'), pay && h('button', { cls: 'btn', type: 'button', onclick: pay }, st.next === m ? 'Paid' : `Pay ${monthName(st.next)}`)];
 const billRow = (b) => {
   const m = monthOf(nowT().day), st = payState(b.paid, m), paid = st.next > m, at = b.due ? dueDay(b, m) : '';
-  const mark = (k, v) => () => S.update('budget', NO_BUDGET, (d) => { const x = d.bills.find((y) => y.id === b.id); x.paid = { ...x.paid, [k]: v }; if (!v) x.cost = { ...x.cost, [k]: null }; });
-  const real = st.last && b.cost?.[st.last] != null && `${money(b.cost[st.last], b.cur)} for ${monthName(st.last, { month: 'long' })}`;
-  return h('div', { cls: 'row' }, h('button', { cls: 'btn plain grow', type: 'button', style: 'text-align:left;color:inherit;padding-inline:0', onclick: () => billSheet(b) }, b.amount ? `${b.title}, ${money(b.amount, b.cur)}` : b.title, h('span', { cls: !paid && at && at < nowT().day ? 'bad' : 'soft', style: 'display:block;font-weight:400' }, [!b.amount ? 'No amount yet' : paid ? (st.last > m ? h('span', { cls: 'good' }, `Paid ahead through ${monthName(st.last, { month: 'long' })}`) : `Paid this month${b.due ? `, next one ${until(dueDay(b, st.next))}` : ''}`) : at ? cap(until(at)) : 'No due day yet', real && `. Really paid ${real}`, b.note && `. ${b.note}`])),
+  const mark = (k, v) => () => S.update('budget', NO_BUDGET, (d) => { const x = d.bills.find((y) => y.id === b.id); x.paid = { ...x.paid, [k]: v }; x.on = { ...x.on, [k]: v ? nowT().day : '' }; if (!v) x.cost = { ...x.cost, [k]: null }; });
+  const real = st.last && b.cost?.[st.last] != null && `${both(b.cost[st.last], b.cur)} for ${monthName(st.last, { month: 'long' })}`;
+  return h('div', { cls: 'row' }, h('button', { cls: 'btn plain grow', type: 'button', style: 'text-align:left;color:inherit;padding-inline:0', onclick: () => billSheet(b) }, b.amount ? `${b.title}, ${both(b.amount, b.cur)}` : b.title, h('span', { cls: !paid && at && at < nowT().day ? 'bad' : 'soft', style: 'display:block;font-weight:400' }, [!b.amount ? 'No amount yet' : paid ? (st.last > m ? h('span', { cls: 'good' }, `Paid ahead through ${monthName(st.last, { month: 'long' })}`) : `Paid this month${b.due ? `, next one ${until(dueDay(b, st.next))}` : ''}`) : at ? cap(until(at)) : 'No due day yet', real && `. Really paid ${real}`, b.note && `. ${b.note}`])),
     b.amount > 0 && payButtons(st, m, b.varies ? () => paySheet(b, st.next, m) : mark(st.next, m), mark(st.last, false)));
 };
 /* Bills that change every month ask what it really came to. */
 const paySheet = (b, k, m) => openSheet(`${b.title}, ${monthName(k, { month: 'long' })}`, [field(`What it came to${b.cur === 'PHP' ? ' (₱)' : ' ($)'}`, 'cost', b.amount, { ...NUM, required: true, min: 0 }), h('p', { cls: 'soft' }, `Usually up to ${money(b.amount, b.cur)}.`)], null,
-  (v) => { S.update('budget', NO_BUDGET, (d) => { const x = d.bills.find((y) => y.id === b.id); x.paid = { ...x.paid, [k]: m }; x.cost = { ...x.cost, [k]: Number(v.cost) }; }); toast(`${b.title}: paid`); }, 'Paid');
-const laterRow = (b) => h('div', { cls: 'row' }, h('button', { cls: 'btn plain grow', type: 'button', style: 'text-align:left;color:inherit;padding-inline:0', onclick: () => billSheet(b) }, b.amount ? `${b.title}, ${money(b.amount, b.cur)}` : `${b.title}, no amount yet`, b.note && h('span', { cls: 'soft', style: 'display:block;font-weight:400' }, b.note)), h('button', { cls: 'btn', type: 'button', onclick: () => { S.update('budget', NO_BUDGET, (d) => { d.bills.find((y) => y.id === b.id).later = false; }); toast(`${b.title} is in your monthly bills now`); } }, 'Start'));
+  (v) => { S.update('budget', NO_BUDGET, (d) => { const x = d.bills.find((y) => y.id === b.id); x.paid = { ...x.paid, [k]: m }; x.on = { ...x.on, [k]: nowT().day }; x.cost = { ...x.cost, [k]: Number(v.cost) }; }); toast(`${b.title}: paid`); }, 'Paid');
+const laterRow = (b) => h('div', { cls: 'row' }, h('button', { cls: 'btn plain grow', type: 'button', style: 'text-align:left;color:inherit;padding-inline:0', onclick: () => billSheet(b) }, b.amount ? `${b.title}, ${both(b.amount, b.cur)}` : `${b.title}, no amount yet`, b.note && h('span', { cls: 'soft', style: 'display:block;font-weight:400' }, b.note)), h('button', { cls: 'btn', type: 'button', onclick: () => { S.update('budget', NO_BUDGET, (d) => { d.bills.find((y) => y.id === b.id).later = false; }); toast(`${b.title} is in your monthly bills now`); } }, 'Start'));
 const oweLeft = (x) => Math.max(0, (x.amount || 0) - (x.paid || 0));
 const oweUsd = (x) => usd(oweLeft(x), x.cur, rate());
 const loanMonth = (x, m) => { const t = loanTaken(x, m); return usd(t.done + t.open, x.cur, rate()); };
 const paidOff = (x) => { if (x.task && x.amount && !oweLeft(x) && tasks?.some((t) => t.id === x.task)) finishTask(x.task); };
 const nextPay = (x) => { const st = payState(x.months, monthOf(nowT().day), x.start); return { ...st, at: x.monthly && x.day && oweLeft(x) ? dueDay({ due: x.day }, st.next) : '' }; };
-const oweRow = (x) => {
+const isLoan = (x) => x.kind === 'loan' || x.monthly > 0;
+const oweRow = (x, i, l, off = false) => {
   const m = monthOf(nowT().day), left = oweLeft(x), st = nextPay(x), late = st.at && st.at < nowT().day;
-  const item = h('button', { cls: 'item', type: 'button', onclick: () => oweSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: 'num' }, x.amount ? (left ? `${money(left, x.cur)} left` : 'Paid off') : 'Set the amount')), x.amount > 0 && meter(x.paid || 0, x.amount, 'sun'),
-    (x.due || x.note || x.monthly) && h('span', { cls: late ? 'bad' : 'soft' }, [left > 0 && x.monthly && `${money(x.monthly, x.cur)} a month${st.at ? `, next ${until(st.at)}` : ''}`, (left > 0 || !x.amount) && x.due && (x.monthly || !x.amount ? `Pay off by ${dateText(x.due, { month: 'short', day: 'numeric' })}` : cap(until(x.due))), x.note].filter(Boolean).join('. ')));
-  if (!x.monthly || (!left && !st.last)) return item;
-  const change = (fn) => () => S.update('budget', NO_BUDGET, (d) => { const y = d.owed.find((z) => z.id === x.id); y.months ||= {}; y.early ||= {}; fn(y); });
-  return h('div', { cls: 'row' }, item, payButtons(st, m, left > 0 && change((y) => { const now = Math.min(x.monthly, left); y.paid = (y.paid || 0) + now; y.months[st.next] = now; y.early[st.next] = m; }), change((y) => { y.paid = Math.max(0, (y.paid || 0) - (y.months[st.last] || 0)); y.months[st.last] = 0; })));
+  const item = h('button', { cls: 'item', type: 'button', onclick: () => oweSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: 'num' }, x.amount ? (left ? `${both(left, x.cur)} left` : 'Paid off') : 'Set the amount')), x.amount > 0 && meter(x.paid || 0, x.amount, 'sun'),
+    (x.due || x.note || x.monthly) && h('span', { cls: late ? 'bad' : 'soft' }, [left > 0 && x.monthly && `${both(x.monthly, x.cur)} a month${st.at ? `, next ${until(st.at)}` : ''}`, (left > 0 || !x.amount) && x.due && (x.monthly || !x.amount ? `Pay off by ${dateText(x.due, { month: 'short', day: 'numeric' })}` : cap(until(x.due))), x.note].filter(Boolean).join('. ')));
+  const change = (fn) => () => S.update('budget', NO_BUDGET, (d) => { const y = d.owed.find((z) => z.id === x.id); y.months ||= {}; y.early ||= {}; y.on ||= {}; fn(y); }), end = (x.log || []).find((p) => p.final);
+  if (!left && end) return h('div', { cls: 'row' }, item, h('button', { cls: 'btn plain', type: 'button', onclick: change((y) => { y.paid = end.was; y.log = y.log.filter((p) => !p.final); }) }, 'Undo'));
+  const done = off && isLoan(x) && left > 0 && h('button', { cls: 'btn plain', type: 'button', onclick: () => doneSheet(x) }, 'Paid off');
+  if (!x.monthly || (!left && !st.last)) return done ? h('div', { cls: 'row' }, item, done) : item;
+  return h('div', { cls: 'stack' }, item, h('div', { cls: 'row wrap' }, payButtons(st, m, left > 0 && change((y) => { const now = Math.min(x.monthly, left); y.paid = (y.paid || 0) + now; y.months[st.next] = now; y.early[st.next] = m; y.on[st.next] = nowT().day; }), change((y) => { y.paid = Math.max(0, (y.paid || 0) - (y.months[st.last] || 0)); y.months[st.last] = 0; })), done));
 };
+const oweRowOff = (x) => oweRow(x, 0, null, true);
+/* The last payment is kept, so the months still add up after the loan leaves the budget. */
+const doneSheet = (x) => openSheet(`${x.title}, paid off`, [field(`Last payment${x.cur === 'PHP' ? ' (₱)' : ' ($)'}`, 'amount', oweLeft(x), { ...NUM, required: true, min: 0 }), h('p', { cls: 'soft' }, 'Put 0 if you had already paid it all. It comes off your budget and moves to Paid off under Debt, where you can undo it.')], null,
+  (v) => { S.update('budget', NO_BUDGET, (d) => { const y = d.owed.find((z) => z.id === x.id); y.log = [...(y.log || []), { day: nowT().day, amount: Number(v.amount), final: true, was: y.paid || 0 }]; y.paid = y.amount; }); paidOff({ ...x, paid: x.amount }); toast(`${x.title} is paid off`); }, 'Paid off');
+const loanPlan = (x) => usd(Math.min(x.monthly || 0, oweLeft(x)), x.cur, rate());
 /* Everything to save before the flight. */
 function trip() {
   const f = S.get('funds'), items = f.items.filter((x) => !x.del && !x.later), target = items.reduce((n, x) => n + usd(x.target, x.cur, f.rate), 0), saved = items.reduce((n, x) => n + usd(Math.min(x.saved, x.target || x.saved), x.cur, f.rate), 0);
@@ -503,18 +522,22 @@ function trip() {
 }
 function payDue() {
   const day = nowT().day, soon = P.addDays(day, 3), early = P.addDays(day, 5), b = budget(), m = monthOf(day);
-  return [...b.bills.filter((x) => x.due && x.amount && dueDay(x, payState(x.paid, m).next) <= early).map(billRow), ...b.owed.filter((x) => (x.due && x.due <= soon && (oweLeft(x) > 0 || !x.amount)) || (nextPay(x).at && nextPay(x).at <= soon)).map(oweRow)];
+  return [...b.bills.filter((x) => x.due && x.amount && dueDay(x, payState(x.paid, m).next) <= early).map(billRow), ...b.owed.filter((x) => (x.due && x.due <= soon && (oweLeft(x) > 0 || !x.amount)) || (nextPay(x).at && nextPay(x).at <= soon)).map((x) => oweRow(x))];
 }
 const BOOKS = [['ph', 'Philippines'], ['us', 'American'], ['biz', 'Business']];
-let book = 'all';
-const bookField = (x) => choose('Which budget', 'book', x.id ? bookOf(x) : book === 'all' ? 'us' : book, BOOKS);
+let book = 'all', biz = '';
+const bizOf = (x) => x.biz || budget().biz[0]?.id || '';
+const inBook = (x) => book === 'all' || (bookOf(x) === book && (book !== 'biz' || !biz || bizOf(x) === biz));
+const bookPick = (v) => { const [b, z = ''] = v.book.split(':'); return { book: b, biz: z }; };
+const bizSheet = (x = {}) => listSheet('budget', x, x.title || 'Add a business', [field('Name', 'title', x.title, { required: true })], (v) => ({ title: v.title }), 'biz');
+const bookField = (x) => { const all = budget().biz, at = (b, z) => (b === 'biz' && all.length ? `biz:${all.some((y) => y.id === z) ? z : all[0].id}` : b); return choose('Which budget', 'book', x.id ? at(bookOf(x), bizOf(x)) : book === 'all' ? 'us' : at(book, biz), [...BOOKS.filter(([k]) => k !== 'biz' || !all.length), ...all.map((y) => ['biz:' + y.id, `Business: ${y.title}`])]); };
 const costFields = (x, name = 'Amount a month', value = x.amount) => h('div', { cls: 'two' }, field(name, 'amount', value, { ...NUM, required: true, min: 0 }), choose('Money', 'cur', x.cur || 'USD', CUR));
-const billSheet = (x = {}) => { const k = payState(x.paid, monthOf(nowT().day)).last; return listSheet('budget', x, x.title || 'Add a monthly bill', [field('Name', 'title', x.title, { required: true }), costFields(x), bookField(x), field('Day of the month it is due, if you know it', 'due', x.due, { ...NUM, min: 1, max: 31 }), choose('Are you paying it yet?', 'when', x.later ? 'later' : 'now', [['now', 'Yes, every month'], ['later', 'Not yet, it starts later']]), h('label', { cls: 'row' }, h('input', { type: 'checkbox', name: 'varies', checked: Boolean(x.varies), style: 'width:22px;height:22px' }), h('span', {}, 'The amount changes every month')), k && field(`What you really paid for ${monthName(k, { month: 'long' })}, if different`, 'cost', x.cost?.[k], { ...NUM, min: 0 }), field('Note', 'note', x.note)], (v) => ({ title: v.title, later: v.when === 'later', amount: Number(v.amount), cur: v.cur, book: v.book, due: Number(v.due) || 0, note: v.note, varies: Boolean(v.varies), ...(k && { cost: { ...x.cost, [k]: v.cost === '' ? null : Number(v.cost) } }) }), 'bills'); };
+const billSheet = (x = {}) => { const k = payState(x.paid, monthOf(nowT().day)).last; return listSheet('budget', x, x.title || 'Add a monthly bill', [field('Name', 'title', x.title, { required: true }), costFields(x), bookField(x), field('Day of the month it is due, if you know it', 'due', x.due, { ...NUM, min: 1, max: 31 }), choose('Are you paying it yet?', 'when', x.later ? 'later' : 'now', [['now', 'Yes, every month'], ['later', 'Not yet, it starts later']]), h('label', { cls: 'row' }, h('input', { type: 'checkbox', name: 'varies', checked: Boolean(x.varies), style: 'width:22px;height:22px' }), h('span', {}, 'The amount changes every month')), k && field(`What you really paid for ${monthName(k, { month: 'long' })}, if different`, 'cost', x.cost?.[k], { ...NUM, min: 0 }), field('Note', 'note', x.note)], (v) => ({ title: v.title, later: v.when === 'later', amount: Number(v.amount), cur: v.cur, ...bookPick(v), due: Number(v.due) || 0, note: v.note, varies: Boolean(v.varies), ...(k && { cost: { ...x.cost, [k]: v.cost === '' ? null : Number(v.cost) } }) }), 'bills'); };
 /* Everyday spending is counted per week, Sunday to Saturday. Entries from before that kept a monthly amount. */
 const weekly = (x) => x.week ?? Math.round(((x.amount || 0) * 12) / 52);
-const limitSheet = (x = {}) => listSheet('budget', x, x.title || 'Add weekly spending', [field('What for, like groceries', 'title', x.title, { required: true }), costFields(x, 'Amount a week', x.id ? weekly(x) : ''), bookField(x), field('Note', 'note', x.note)], (v) => ({ title: v.title, week: Number(v.amount), amount: Math.round((Number(v.amount) * 52) / 12), cur: v.cur, book: v.book, note: v.note }), 'limits');
+const limitSheet = (x = {}) => listSheet('budget', x, x.title || 'Add weekly spending', [field('What for, like groceries', 'title', x.title, { required: true }), costFields(x, 'Amount a week', x.id ? weekly(x) : ''), bookField(x), choose('Are you spending on it yet?', 'when', x.later ? 'later' : 'now', [['now', 'Yes, every week'], ['later', 'Not yet, it starts later']]), field('Note', 'note', x.note)], (v) => ({ title: v.title, later: v.when === 'later', week: Number(v.amount), amount: Math.round((Number(v.amount) * 52) / 12), cur: v.cur, ...bookPick(v), note: v.note }), 'limits');
 const oweSheet = (x = {}) => listSheet('budget', x, x.title || 'Something you owe', [field('Name', 'title', x.title, { required: true }), h('div', { cls: 'two' }, choose('What it is', 'kind', x.kind || 'other', OWE_KIND), choose('Money', 'cur', x.cur || 'USD', CUR)), h('div', { cls: 'two' }, field('Total', 'amount', x.amount, { ...NUM, min: 0 }), field('Paid so far', 'paid', x.paid ?? 0, { ...NUM, min: 0 })), h('div', { cls: 'two' }, field('Paying now', 'add', '', NUM), field('Payment each month, if any', 'monthly', x.monthly || '', { ...NUM, min: 0 })), h('div', { cls: 'two' }, field('Day of the month that payment is due', 'day', x.day || '', { ...NUM, step: 1, min: 1, max: 31 }), field('Pay it all off by', 'due', x.due, { type: 'date' })), field('Note', 'note', x.note)],
-  (v) => { const next = { title: v.title, kind: v.kind, cur: v.cur, amount: Number(v.amount) || 0, paid: (Number(v.paid) || 0) + (Number(v.add) || 0), monthly: Number(v.monthly) || 0, day: Number(v.day) || 0, due: v.due, note: v.note }; paidOff({ ...x, ...next }); return next; }, 'owed');
+  (v) => { const next = { title: v.title, kind: v.kind, cur: v.cur, amount: Number(v.amount) || 0, paid: (Number(v.paid) || 0) + (Number(v.add) || 0), monthly: Number(v.monthly) || 0, day: Number(v.day) || 0, due: v.due, note: v.note, ...(Number(v.add) && { log: [...(x.log || []), { day: nowT().day, amount: Number(v.add) }] }) }; paidOff({ ...x, ...next }); return next; }, 'owed');
 /* Why a week went off the plan. Words only: nothing is added to spending. */
 const weekNotes = () => (S.get('budget', NO_BUDGET).weekNotes || []).filter((x) => !x.del);
 const weekName = (wk) => { const n = P.daysBetween(P.weekOf(nowT().day), wk) / 7; return n === 0 ? 'This week' : n === 1 ? 'Next week' : n === -1 ? 'Last week' : `Week of ${dateText(wk, { month: 'short', day: 'numeric', ...(wk.slice(0, 4) !== nowT().day.slice(0, 4) && { year: 'numeric' }) })}`; };
@@ -525,20 +548,40 @@ function weekNotePart(day) {
   return [h('div', { cls: 'row' }, h('p', { cls: 'soft grow' }, `This week started ${dateText(now, { weekday: 'long', month: 'short', day: 'numeric' })}.`), h('button', { cls: 'btn', type: 'button', onclick: () => weekNoteSheet() }, 'Add a note')),
     cur.length > 0 && h('div', { cls: 'list' }, cur.map(row)), old.length > 0 && fold('oldnotes', `Notes from past weeks, ${old.length}`, h('div', { cls: 'list' }, old.map(row)), { shut: true, small: true })];
 }
+/* One-time buys that are not part of a normal week. Buying one logs the money. */
+const setExtra = (id, change) => S.update('budget', NO_BUDGET, (d) => { Object.assign(d.extras.find((y) => y.id === id), change); });
+const extraSheet = (x = {}) => { const now = P.weekOf(nowT().day), wks = [...new Set([x.week || now, ...[0, 1, 2, 3, 4].map((n) => P.addDays(now, n * 7))])].sort(); return listSheet('budget', x, x.title || 'Add a one-time buy', [field('What do you need to buy?', 'title', x.title, { required: true, placeholder: 'Kitchen table' }), h('div', { cls: 'two' }, field('About how much, if you know', 'amount', x.amount || '', { ...NUM, min: 0 }), choose('Money', 'cur', x.cur || (book === 'ph' ? 'PHP' : 'USD'), CUR)), choose('Which week', 'week', x.week || now, wks.map((wk) => [wk, weekName(wk)])), bookField(x), field('Note', 'note', x.note)], (v) => ({ title: v.title, amount: Number(v.amount) || 0, cur: v.cur, week: v.week, ...bookPick(v), note: v.note }), 'extras'); };
+const buySheet = (x) => openSheet(`${x.title}, bought`, [field(`What it cost${x.cur === 'PHP' ? ' (₱)' : ' ($)'}`, 'cost', x.amount || '', { ...NUM, required: true, min: 0 })], null, (v) => {
+  const day = nowT().day, id = uid(), n = Number(v.cost), php = x.cur === 'PHP';
+  S.update('money:' + monthOf(day), [], (l) => l.push({ id, day, kind: 'spent', amount: php ? Math.round((n / rate()) * 100) / 100 : n, ...(php && { php: n }), note: x.title, extra: x.id, book: bookOf(x), biz: x.biz || '' }));
+  setExtra(x.id, { got: day, entry: id, cost: n }); toast(`${x.title}: bought`);
+}, 'Bought it');
+const unbuy = (x) => { S.update('money:' + monthOf(x.got), [], (l) => { const e = l.find((y) => y.id === x.entry); if (e) e.del = true; }); setExtra(x.id, { got: '', entry: '' }); };
+function extraPart(list) {
+  const now = P.weekOf(nowT().day), show = list.filter((x) => !x.got || P.weekOf(x.got) === now).sort((a, b) => a.week.localeCompare(b.week)), open = show.filter((x) => !x.got && x.week <= now), cost = sum(open, inUsd);
+  return h('section', { cls: 'stack' }, h('div', { cls: 'row' }, h('h3', { cls: 'grow' }, `One-time buys${cost ? `, ${money(Math.round(cost))} to go this week` : ''}`), h('button', { cls: 'btn', type: 'button', onclick: () => extraSheet() }, 'Add a buy')),
+    show.length ? h('div', { cls: 'list' }, show.map((x) => h('div', { cls: 'row' }, h('button', { cls: 'item', type: 'button', onclick: () => extraSheet(x) }, h('span', {}, x.title + (x.got ? `, ${both(x.cost, x.cur)}` : x.amount ? `, ${both(x.amount, x.cur)}` : '')), h('span', { cls: x.got ? 'good' : 'soft' }, [x.got ? `Bought ${dateText(x.got, { weekday: 'long' })}` : x.week < now ? 'Still to buy, from an earlier week' : weekName(x.week), !x.got && !x.amount && 'no price yet', x.note].filter(Boolean).join(', '))),
+      x.got ? h('button', { cls: 'btn plain', type: 'button', onclick: () => unbuy(x) }, 'Undo') : h('button', { cls: 'btn', type: 'button', onclick: () => buySheet(x) }, 'Bought it')))) : h('p', { cls: 'soft' }, 'Things outside a normal week, like a kitchen table.'));
+}
+const limitLater = (x) => h('div', { cls: 'row' }, h('button', { cls: 'item', type: 'button', onclick: () => limitSheet(x) }, h('span', {}, `${x.title}, ${both(weekly(x), x.cur)} a week`), x.note && h('span', { cls: 'soft' }, x.note)), h('button', { cls: 'btn', type: 'button', onclick: () => { S.update('budget', NO_BUDGET, (d) => { d.limits.find((y) => y.id === x.id).later = false; }); toast(`${x.title} is in your weekly spending now`); } }, 'Start'));
 /* One tap says he spent less this week, and the difference counts as kept. */
 function limitRow(x, spentIn) {
   const wk = P.weekOf(nowT().day), on = Boolean(x.weeks?.[wk]), spent = spentIn(x, wk), own = x.cur === 'PHP' ? spent * rate() : spent, kept = keptIn(x, wk, spentIn);
-  return h('div', { cls: 'stack' }, h('button', { cls: 'item', type: 'button', onclick: () => limitSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: own > weekly(x) ? 'num bad' : 'num soft' }, `${money(own, x.cur)} of ${money(weekly(x), x.cur)}`)), meter(own, weekly(x), 'trade'), x.note && h('span', { cls: 'soft' }, x.note)),
+  return h('div', { cls: 'stack' }, h('button', { cls: 'item', type: 'button', onclick: () => limitSheet(x) }, h('span', { cls: 'top' }, h('span', {}, x.title), h('span', { cls: own > weekly(x) ? 'num bad' : 'num soft' }, `${money(own, x.cur)} of ${both(weekly(x), x.cur)}`)), meter(own, weekly(x), 'trade'), x.note && h('span', { cls: 'soft' }, x.note)),
     h('div', { cls: 'row wrap' }, h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(on), onclick: () => S.update('budget', NO_BUDGET, (d) => { const y = d.limits.find((z) => z.id === x.id); y.weeks = { ...y.weeks, [wk]: !on }; }) }, spent ? 'That’s all this week' : 'Didn’t spend this week'),
-      h('button', { cls: 'btn plain', type: 'button', onclick: () => moneySheet({ kind: 'spent', cat: x.id }) }, 'Log what I spent'), on && h('span', { cls: 'good num' }, kept ? `${money(Math.round(kept), x.cur)} kept` : 'Nothing kept this week')));
+      h('button', { cls: 'btn plain', type: 'button', onclick: () => moneySheet({ kind: 'spent', cat: x.id }) }, 'Log what I spent'), on && h('span', { cls: 'good num' }, kept ? `${both(Math.round(kept), x.cur)} kept` : 'Nothing kept this week')));
 }
 const keptIn = (x, wk, spentIn) => { const s = spentIn(x, wk); return Math.max(0, weekly(x) - (x.cur === 'PHP' ? s * rate() : s)); };
 const sum = (l, f = (x) => x.amount || 0) => l.reduce((n, x) => n + f(x), 0);
 /* ---------- pie charts ---------- */
 const svg = (tag, props, ...kids) => { const el = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); el.append(...kids); return el; };
 /* The list beside it carries every name and amount, so color is never the only clue. Point at or tap a part to pick it out. */
+const paint = (list) => {
+  const raw = S.get('budget', NO_BUDGET), ids = [...raw.bills, ...raw.limits, ...raw.owed, ...(raw.extras || [])].map((x) => x.id), used = new Set();
+  return list.map((x, i) => { if (x.color) return x; let c = x.key && ids.includes(x.key) ? ids.indexOf(x.key) % 16 : i % 16; for (let n = 0; used.has(c) && n < 16; n++) c = (c + 1) % 16; used.add(c); return { ...x, color: `p${c + 1}` }; });
+};
 function pie(title, note, list, show$ = (v) => money(Math.round(v)), under) {
-  const parts = slices(list.map((x, i) => ({ color: `p${(i % 16) + 1}`, ...x }))); if (!parts.length) return null;
+  const parts = slices(paint(list)); if (!parts.length) return null;
   const xy = (t) => `${(100 * Math.sin(t * 2 * Math.PI)).toFixed(2)} ${(-100 * Math.cos(t * 2 * Math.PI)).toFixed(2)}`, pct = (x) => (x.share < 0.01 ? 'under 1%' : `${Math.round(x.share * 100)}%`);
   const shapes = parts.map((x) => { const el = x.share > 0.9999 ? svg('circle', { r: 100 }) : svg('path', { d: `M0 0L${xy(x.from)}A100 100 0 ${x.share > 0.5 ? 1 : 0} 1 ${xy(x.from + x.share)}Z` }); el.style.setProperty('--c', `var(--${x.color})`); return el; });
   const rows = parts.map((x) => h('button', { type: 'button', c: x.color, 'aria-pressed': 'false' }, h('i', { 'aria-hidden': 'true' }), h('span', {}, x.name), h('span', { cls: 'num' }, show$(x.value)), h('span', { cls: 'num soft' }, pct(x))));
@@ -551,15 +594,34 @@ function pie(title, note, list, show$ = (v) => money(Math.round(v)), under) {
 }
 /* ---------- Debt ---------- */
 const OWE_PIE = [['card', 'Credit cards'], ['loan', 'Loans'], ['other', 'Everything else'], ['collection', 'Collections'], ['closed', 'Old closed accounts']];
+const gone = (x) => x.amount > 0 && !oweLeft(x);
 function debtView() {
   const b = budget(), owed = sum(b.owed, oweUsd), paid = sum(b.owed, (x) => usd(Math.min(x.paid || 0, x.amount || 0), x.cur, rate())), go = trip(), loans = sum(b.owed, (x) => (oweLeft(x) ? usd(Math.min(x.monthly || 0, oweLeft(x)), x.cur, rate()) : 0)), blank = b.owed.filter((x) => !x.amount).length;
-  const groups = OWE_PIE.map(([k, name]) => [k, name, b.owed.filter((x) => (x.kind || 'other') === k)]).filter(([, , l]) => l.length);
+  const groups = OWE_PIE.map(([k, name]) => [k, name, b.owed.filter((x) => (x.kind || 'other') === k && !gone(x))]).filter(([, , l]) => l.length), over = b.owed.filter(gone);
   return h('div', { cls: 'split' }, h('div', { cls: 'cols' }, h('section', { cls: 'now', c: 'sun' }, h('p', { cls: 'soft' }, 'What you owe right now'), h('p', { cls: 'big num' }, money(Math.round(owed))), h('div', { cls: 'left' }, h('i', { w: owed + paid ? (paid / (owed + paid)) * 100 : 0 })),
     h('p', { cls: 'soft num' }, `${money(Math.round(paid))} paid off so far.${loans ? ` Loan payments take ${money(Math.round(loans))} a month.` : ''}${blank ? ` ${blank} still ${blank > 1 ? 'need' : 'needs'} an amount.` : ''}`),
     h('p', { cls: 'soft num' }, `With the ${money(Math.round(go.left))} to save before ${dateText(go.f.deadline, { month: 'long', day: 'numeric' })}, ${owed - go.owed >= 1 ? `and the ${money(Math.round(go.owed))} to pay by then, it comes` : 'both come'} to ${money(Math.round(go.owed + go.left))}.${owed - go.owed >= 1 ? ` The other ${money(Math.round(owed - go.owed))} is collections and old accounts, with no date set.` : ''}`)),
     pie('Where your debt is', 'What is left to pay, in dollars.', OWE_PIE.map(([k, name], i) => ({ name, color: `p${i + 1}`, value: sum(b.owed.filter((x) => (x.kind || 'other') === k), oweUsd) })))),
   h('div', { cls: 'cols' }, h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, 'What you owe'), h('button', { cls: 'btn', type: 'button', onclick: () => oweSheet() }, 'Add')),
-    groups.length ? groups.map(([k, name, l]) => fold('owe-' + k, `${name}, ${money(Math.round(sum(l, oweUsd)))}`, h('div', { cls: 'list' }, l.map(oweRow)))) : h('p', { cls: 'soft' }, 'Debts and one-time things to pay. Task notes can land here too.')));
+    groups.length ? groups.map(([k, name, l]) => fold('owe-' + k, `${name}, ${money(Math.round(sum(l, oweUsd)))}`, h('div', { cls: 'list' }, l.map(oweRowOff)))) : h('p', { cls: 'soft' }, 'Debts and one-time things to pay. Task notes can land here too.'), over.length > 0 && fold('owe-done', `Paid off, ${over.length}`, h('div', { cls: 'list' }, over.map(oweRowOff)), { shut: true })));
+}
+/* ---------- what was really spent ---------- */
+let histBy = 'month', histBack = 0, histAt = '';
+const HIST = [['week', 'Weeks', 6], ['month', 'Months', 6], ['year', 'Years', 3]];
+function historyPart(say) {
+  const day = nowT().day, raw = S.get('budget', NO_BUDGET), count = HIST.find(([k]) => k === histBy)[2], keys = periods(day, histBy, count, histBack), first = histBy === 'year' ? keys[0] + '-01' : keys[0].slice(0, 7), last = histBy === 'year' ? keys.at(-1) + '-12' : histBy === 'month' ? keys.at(-1) : P.addDays(keys.at(-1), 6).slice(0, 7);
+  const months = []; for (let m = first; m <= last && m <= monthOf(day); m = addMonth(m)) months.push(m);
+  const live = Boolean(bank?.on && bank.synced_at), tx = live ? bankTx() : [], from = tx.map((t) => t.day).sort()[0] || '~', logged = months.flatMap((m) => S.get('money:' + m, [])).filter((e) => !live || e.day < from);
+  const lyft = HAVE(raw.biz).find((x) => /lyft/i.test(x.title))?.id || '', all = spending({ bills: HAVE(raw.bills), owed: HAVE(raw.owed), limits: raw.limits }, [...logged, ...tx.filter((t) => t.amount < 0 && t.cat !== 'skip' && !t.cat.startsWith('bill:')).map((t) => ({ kind: t.cat === 'gas' ? 'gas' : 'spent', cat: t.cat, amount: -t.amount, day: t.day }))], rate(), lyft).filter(inBook);
+  const at = keys.includes(histAt) ? histAt : keys.at(-1), of = (k) => all.filter((x) => periodOf(x, histBy) === k), totals = keys.map((k) => sum(of(k), (x) => x.value)), top = Math.max(...totals, 1);
+  const name = (k, long) => (histBy === 'year' ? k : histBy === 'month' ? monthName(k, long ? { month: 'long', year: 'numeric' } : { month: 'short' }) : long ? weekName(k) : dateText(k, { month: 'short', day: 'numeric' }));
+  const chosen = breakdown(of(at)), total = sum(chosen, (x) => x.value), loose = histBy === 'week' ? all.filter((x) => !x.day && (x.month === at.slice(0, 7) || x.month === P.addDays(at, 6).slice(0, 7))) : [];
+  const move = (n) => () => { histBack = Math.max(0, histBack + n); histAt = ''; render(); };
+  return fold('history', 'What you really spent', [h('div', { cls: 'row wrap', role: 'group', 'aria-label': 'Group by' }, HIST.map(([k, label]) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(histBy === k), onclick: () => { histBy = k; histBack = 0; histAt = ''; render(); } }, label))),
+    h('div', { cls: 'bars', role: 'group', 'aria-label': `Spending by ${histBy}` }, keys.map((k, i) => h('button', { type: 'button', 'aria-pressed': String(k === at), 'aria-label': `${name(k, true)}: ${say(totals[i])}`, onclick: () => { histAt = k; render(); } }, h('span', { cls: 'num' }, totals[i] ? (book === 'ph' ? money(Math.round(totals[i] * rate()), 'PHP') : money(Math.round(totals[i]))) : '–'), h('span', { cls: 'bar' }, h('i', { style: `height:${totals[i] ? Math.max(2, (totals[i] / top) * 100) : 0}%` })), h('span', { cls: 'soft' }, name(k))))),
+    h('div', { cls: 'row' }, h('button', { cls: 'btn plain', type: 'button', onclick: move(count) }, '‹ Earlier'), h('span', { cls: 'grow' }), histBack > 0 && h('button', { cls: 'btn plain', type: 'button', onclick: move(-count) }, 'Later ›')),
+    chosen.length ? pie(name(at, true), `${say(total)} spent, on what:`, chosen, say) : h('p', { cls: 'soft' }, `Nothing marked paid or logged for ${name(at, true).replace(/^(This|Last|Next|Week)/, (w) => w.toLowerCase())} yet.`),
+    loose.length > 0 && h('p', { cls: 'soft' }, `Not in the weeks, because the day was not kept: ${[...new Set(loose.map((x) => x.name))].join(', ')}. Look under Months. From now on Mii keeps the day.`)]);
 }
 function budgetView() {
   const day = nowT().day, m = monthOf(day), b = budget(), all = S.get('money:' + m, []).filter((e) => !e.del), t = P.totals(all);
@@ -567,23 +629,27 @@ function budgetView() {
   /* With a bank connected, its numbers replace the ones logged by hand, so nothing counts twice. */
   const live = Boolean(bank?.on && bank.synced_at), sorted = live ? bankTx() : [], s = live && B.monthSums(sorted, m), gas = live ? s.by.gas || 0 : t.gas, spent = live ? s.spent - gas : t.spent, made = live ? s.made : t.lyft + t.other;
   const spentIn = (x, wk) => { const end = P.addDays(wk, 6); return live ? sum(sorted.filter((e) => e.cat === x.id && e.day >= wk && e.day <= end), (e) => -e.amount) : sum(Array.from({ length: 7 }, (_, i) => P.addDays(wk, i)).flatMap(ledger).filter((e) => e.kind === 'spent' && e.cat === x.id)); };
-  const kept = sum(b.limits, (x) => usd(sum(Object.keys(x.weeks || {}).filter((wk) => x.weeks[wk] && monthOf(wk) === m), (wk) => keptIn(x, wk, spentIn)), x.cur, rate())), plan = bills + loans + (perWeek * 52) / 12;
-  const mine = (x) => book === 'all' || bookOf(x) === book, bookName = BOOKS.find(([id]) => id === book)?.[1], own = b.bills.filter(mine), later = b.later.filter(mine), weeks = b.limits.filter(mine), ownBills = sum(own, inUsd), ownWeek = sum(weeks, (x) => usd(weekly(x), x.cur, rate())), ownLoans = sum(b.owed.filter(mine), (x) => loanMonth(x, m));
-  const say = (v) => (book === 'ph' ? money(Math.round(v * rate()), 'PHP') : money(Math.round(v)));
-  const pieces = [...own.map((x) => ({ name: x.title, value: inUsd(x) })), ...b.owed.filter(mine).map((x) => ({ name: `${x.title} loan`, value: loanMonth(x, m) })), ...weeks.map((x) => ({ name: x.title, value: (usd(weekly(x), x.cur, rate()) * 52) / 12 }))].sort((x, y) => y.value - x.value);
+  const kept = sum(b.limits, (x) => usd(sum(Object.keys(x.weeks || {}).filter((wk) => x.weeks[wk] && monthOf(wk) === m), (wk) => keptIn(x, wk, spentIn)), x.cur, rate())), plan = bills + sum(b.owed, loanPlan) + (perWeek * 52) / 12;
+  const mine = inBook, bookName = (book === 'biz' && b.biz.find((x) => x.id === biz)?.title) || BOOKS.find(([id]) => id === book)?.[1], own = b.bills.filter(mine), later = b.later.filter(mine), weeks = b.limits.filter(mine), ownBills = sum(own, inUsd), ownWeek = sum(weeks, (x) => usd(weekly(x), x.cur, rate())), ownOwed = b.owed.filter((x) => isLoan(x) && !oldDebt(x) && (oweLeft(x) > 0 || !x.amount) && mine(x)), ownLoans = sum(ownOwed, loanPlan), weeksLater = b.limitsLater.filter(mine);
+  const say = (v) => (book === 'ph' ? both(Math.round(v * rate()), 'PHP') : v > 0 && v < 1 ? 'under $1' : money(Math.round(v)));
+  const pieces = [...own.map((x) => ({ key: x.id, name: x.title, value: inUsd(x) })), ...ownOwed.map((x) => ({ key: x.id, name: x.title, value: loanPlan(x) })), ...weeks.map((x) => ({ key: x.id, name: x.title, value: (usd(weekly(x), x.cur, rate()) * 52) / 12 }))].sort((x, y) => y.value - x.value);
   const blank = own.filter((x) => !x.amount).map((x) => x.title), noPrice = blank.length ? `Not in the chart until you add the amount: ${blank.join(', ')}.` : '';
   const part = (id, title, add, rows, empty, more) => fold(id, title, [more, rows.length ? h('div', { cls: 'list' }, rows) : h('p', { cls: 'soft' }, empty)], { extra: h('button', { cls: 'btn', type: 'button', onclick: () => add() }, 'Add') });
   return h('div', { cls: 'split' }, h('div', { cls: 'cols' },
     h('section', { cls: 'now', c: 'sun' }, h('p', { cls: 'soft' }, `${dateText(day, { month: 'long' })}, after gas, spending and every bill`), h('p', { cls: 'big num' }, `${money(Math.round(made - gas - spent - taken - loans))} left`),
       h('p', { cls: 'soft num' }, `Made ${money(made)}. Gas ${money(gas)}, spending ${money(spent)}, bills and loans ${money(Math.round(taken + loans))}${unpaid ? ` with ${money(Math.round(unpaid))} still to pay` : ''}. ${live ? 'This comes from your bank, so what you log by hand is not added.' : 'Trading is left out.'}`)),
-    plan > 0 && h('p', { cls: 'soft num' }, `Bills, loans and weekly spending come to about ${money(Math.round(plan))} a month, with pesos counted at ₱${rate()} to $1.${kept >= 1 ? ` You kept ${money(Math.round(kept))} of it this month by spending less.` : ''}`),
-    h('div', { cls: 'row wrap', role: 'group', 'aria-label': 'Which budget' }, [['all', 'Everything'], ...BOOKS].map(([id, label]) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(book === id), onclick: () => { book = id; render(); } }, label))),
+    plan > 0 && h('p', { cls: 'soft num' }, `Bills, loans and weekly spending come to about ${money(Math.round(plan))} a month, with pesos counted at ₱${rate()} to $1.${kept >= 1 ? ` You kept ${money(Math.round(kept))} of it this month by spending less.` : ''} `, h('button', { cls: 'btn plain', type: 'button', style: 'padding:0;min-height:0', onclick: rateSheet }, 'Change the rate')),
+    h('div', { cls: 'row wrap', role: 'group', 'aria-label': 'Which budget' }, [['all', 'Everything'], ...BOOKS].map(([id, label]) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(book === id), onclick: () => { book = id; biz = ''; render(); } }, label))),
+    book === 'biz' && h('div', { cls: 'row wrap', role: 'group', 'aria-label': 'Which business' }, b.biz.length > 1 && [{ id: '', title: 'All of them' }, ...b.biz].map((x) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(biz === x.id), onclick: () => { biz = x.id; render(); } }, x.title)), biz && h('button', { cls: 'btn plain', type: 'button', onclick: () => bizSheet(b.biz.find((x) => x.id === biz)) }, 'Edit name'), h('button', { cls: 'btn plain', type: 'button', onclick: () => bizSheet() }, 'Add a business')),
     pieces.some((x) => x.value > 0) ? pie(book === 'all' ? 'Where your month goes' : `Your ${bookName} budget`, `${say(sum(pieces, (x) => x.value))} a month for planned bills, loans and weekly spending.`, pieces, say, noPrice) : h('section', { cls: 'pie' }, h('h2', {}, `Your ${bookName} budget`), h('p', { cls: 'soft' }, noPrice || 'Nothing here yet. Add a bill or weekly spending and pick this budget.')),
+    historyPart(say),
     live && txPart(sorted, m),
-    part('bills', ownBills ? `Monthly bills, ${say(ownBills)}` : 'Monthly bills', billSheet, own.map(billRow), 'Add rent, phone, insurance and the rest. Mii shows each one on Today when it is close.', ownLoans > 0 && h('p', { cls: 'soft num' }, `Loan payments of ${say(ownLoans)} this month are under Debt.`)),
+    part('bills', ownBills ? `Monthly bills, ${say(ownBills)}` : 'Monthly bills', billSheet, own.map(billRow), 'Add rent, phone, insurance and the rest. Mii shows each one on Today when it is close.', null),
+    ownOwed.length > 0 && fold('loans', ownLoans ? `Loans, ${say(ownLoans)} a month` : 'Loans', h('div', { cls: 'list' }, ownOwed.map(oweRowOff))),
     later.length > 0 && fold('laterbills', `Future monthly bills, ${later.length}`, [h('div', { cls: 'list' }, later.map(laterRow)), h('p', { cls: 'soft' }, 'Not counted yet. Tap Start when you begin paying it.')])),
   h('div', { cls: 'cols' },
-    part('limits', ownWeek ? `Weekly spending, ${say(ownWeek)} a week` : 'Weekly spending', limitSheet, weeks.map((x) => limitRow(x, spentIn)), 'Set an amount a week for food, fun and so on. Log what you spend with Log money.', weekNotePart(day)),
+    part('limits', ownWeek ? `Weekly spending, ${say(ownWeek)} a week` : 'Weekly spending', limitSheet, weeks.map((x) => limitRow(x, spentIn)), 'Set an amount a week for food, fun and so on. Log what you spend with Log money.', [weekNotePart(day), extraPart(b.extras.filter(mine))]),
+    weeksLater.length > 0 && fold('laterweeks', `Future weekly spending, ${weeksLater.length}`, [h('div', { cls: 'list' }, weeksLater.map(limitLater)), h('p', { cls: 'soft' }, 'Not counted yet. Tap Start when you begin spending on it.')]),
     fundPart('Saving up for'),
     bankPart()));
 }
@@ -613,7 +679,7 @@ function txSheet(t) {
       const put = (list, id) => { const l = (d[list] ||= []), x = l.find((y) => y.id === id); if (x) x.cat = v.cat; else l.push({ id, cat: v.cat }); };
       put('tx', t.id); if (v.rule) put('rules', shop + (t.amount > 0 ? '+' : '-'));
     });
-    if (v.cat.startsWith('bill:')) S.update('budget', NO_BUDGET, (d) => { const x = d.bills.find((y) => y.id === v.cat.slice(5)); x.paid = { ...x.paid, [monthOf(t.day)]: true }; });
+    if (v.cat.startsWith('bill:')) S.update('budget', NO_BUDGET, (d) => { const x = d.bills.find((y) => y.id === v.cat.slice(5)); x.paid = { ...x.paid, [monthOf(t.day)]: true }; x.on = { ...x.on, [monthOf(t.day)]: t.day }; });
   });
 }
 async function bankRun(action, token, done) {
@@ -729,7 +795,7 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 /* A date that can be a full day, only a month, or only a year. */
 const whenFields = (at = '', label = 'When, year', none = false) => {
   const [y = '', m = '', d = ''] = at.split('-'), first = +nowT().day.slice(0, 4), years = [...new Set([...Array.from({ length: 11 }, (_, i) => String(first + i)), y])].filter(Boolean).sort();
-  return h('div', { cls: 'three' }, choose(label, 'y', y || (none ? '' : String(first)), [...(none ? [['', 'No date']] : []), ...years.map((v) => [v, v])]), choose('Month', 'm', m, [['', 'Any time'], ...MONTHS.map((n, i) => [String(i + 1).padStart(2, '0'), n])]), field('Day, if you know it', 'd', d ? +d : '', { ...NUM, step: 1, min: 1, max: 31, placeholder: 'Any' }));
+  return h('div', { cls: 'three' }, choose(label, 'y', y || (none ? '' : String(first)), [...(none ? [['', 'No date']] : []), ...years.map((v) => [v, v])]), choose('Month', 'm', m, [['', 'Any time'], ...MONTHS.map((n, i) => [String(i + 1).padStart(2, '0'), n])]), choose('Day', 'd', d ? String(+d) : '', [['', 'Not sure'], ...Array.from({ length: 31 }, (_, i) => [String(i + 1), String(i + 1)])]));
 };
 const whenValue = ({ y, m, d }) => (!y ? '' : !m ? y : !Number(d) ? `${y}-${m}` : `${y}-${m}-${String(Math.min(Number(d), new Date(Date.UTC(+y, +m, 0)).getUTCDate())).padStart(2, '0')}`);
 const dateSheet = (x = {}) => listSheet('milestones', x, x.title || 'Add a date', [field('What happens', 'title', x.title, { required: true }), whenFields(x.date), field('Note', 'note', x.note)], (v) => ({ title: v.title, date: whenValue(v), note: v.note }));
@@ -779,24 +845,59 @@ let person = null;
 const go = (id) => { person = id; scrollTo(0, 0); render(); };
 const backToFamily = () => h('div', {}, h('button', { cls: 'btn plain', type: 'button', style: 'padding-inline:0', onclick: () => go(null) }, '‹ Family'));
 const birthday = (p) => { if (!p.birthday) return null; const day = nowT().day, on = (y) => y + p.birthday.slice(4); const next = on(day.slice(0, 4)) >= day ? on(day.slice(0, 4)) : on(String(+day.slice(0, 4) + 1)); const n = P.daysBetween(day, next); return n === 0 ? 'Birthday is today' : `Birthday in ${n} days, ${dateText(next, { month: 'long', day: 'numeric' })}`; };
-const personSheet = (p = {}) => listSheet('people', p, p.name || 'Add someone', [h('div', { cls: 'two' }, field('Name', 'name', p.name, { required: true }), field('Who they are to you', 'rel', p.rel)), h('div', { cls: 'two' }, choose('Branch', 'group', p.group || 'family', [['family', 'Family'], ['peers', 'Friends and peers']]), field('Birthday', 'birthday', p.birthday, { type: 'date' })), field('Things to remember about them', 'note', p.note, { rows: 3 }, 'textarea')],
-  (v) => ({ ...v, care: p.care || [{ id: uid(), title: 'Check in', every: 14, guess: true }], log: p.log || [] }));
+const personSheet = (p = {}) => {
+  const all = people(), tick = (name, label, on) => h('label', { cls: 'row' }, h('input', { type: 'checkbox', name, checked: on }), h('span', {}, label)), mine = new Set(links(all).filter((l) => l.a === p.id || l.b === p.id).map((l) => (l.a === p.id ? l.b : l.a)));
+  return listSheet('people', p, p.name || 'Add someone', [h('div', { cls: 'two' }, field('Name', 'name', p.name, { required: true }), field('Who they are to you', 'rel', p.rel)), h('div', { cls: 'two' }, choose('Branch', 'group', p.group || 'family', [['family', 'Family'], ['peers', 'Friends and peers']]), field('Birthday', 'birthday', p.birthday, { type: 'date' })),
+    h('fieldset', { cls: 'ticks' }, h('legend', {}, 'Friend groups'), circleNames(all).map((c) => tick('c:' + c, c, Boolean(p.circles?.includes(c)))), field('New group', 'newCircle', '', { placeholder: 'Name a new group' })),
+    all.length > 1 && h('details', {}, h('summary', {}, `Who they know${mine.size ? `, ${mine.size}` : ''}`), h('div', { cls: 'ticks' }, all.filter((x) => x.id !== p.id).sort((a, b) => a.name.localeCompare(b.name)).map((x) => tick('k:' + x.id, x.name, mine.has(x.id))))),
+    field('Things to remember about them', 'note', p.note, { rows: 3 }, 'textarea')],
+  (v) => {
+    const on = (k) => Object.keys(v).filter((n) => n.startsWith(k)).map((n) => n.slice(2)), knows = on('k:'), circles = [...new Set([...(p.circles || []).filter((c) => v['c:' + c]), ...on('c:'), v.newCircle.trim()])].filter(Boolean), dropped = [...mine].filter((id) => !knows.includes(id));
+    if (p.id && dropped.length) S.update('people', { items: [] }, (d) => d.items.forEach((x) => { if (dropped.includes(x.id)) x.knows = (x.knows || []).filter((id) => id !== p.id); }));
+    return { name: v.name, rel: v.rel, group: v.group, birthday: v.birthday, note: v.note, circles, knows, care: p.care || [{ id: uid(), title: 'Check in', every: 14, guess: true }], log: p.log || [] };
+  });
+};
+const knownBy = (p) => { const all = people(); return links(all).filter((l) => l.a === p.id || l.b === p.id).map((l) => all.find((x) => x.id === (l.a === p.id ? l.b : l.a))); };
 function personView(p) {
   const list = careDue(p.id), log = care(p.id).log.filter((l) => !l.del).sort((a, b) => b.day.localeCompare(a.day)).slice(0, 8), names = Object.fromEntries(care(p.id).items.map((c) => [c.id, c.title]));
   return h('div', { cls: 'cols', style: 'max-width:640px' }, backToFamily(), h('header', { cls: 'row' }, h('div', { cls: 'grow' }, h('h1', {}, p.name), h('p', { cls: 'soft' }, [p.rel, birthday(p)].filter(Boolean).join('. '))), h('button', { cls: 'btn', type: 'button', onclick: () => personSheet(p) }, 'Edit')),
     p.note && h('p', {}, p.note),
+    (p.circles?.length > 0 || knownBy(p).length > 0) && h('p', { cls: 'soft' }, [p.circles?.length > 0 && `Part of ${p.circles.join(', ')}`, knownBy(p).length > 0 && `Knows ${knownBy(p).map((x) => x.name).join(', ')}`].filter(Boolean).join('. ') + '.'),
     h('section', { cls: 'stack' }, h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, 'Keeping up'), h('button', { cls: 'btn', type: 'button', onclick: () => careSheet({}, p.id) }, 'Add')), list.length ? h('div', { cls: 'list' }, list.map((c) => careRow(c, p.id))) : h('p', { cls: 'soft' }, 'Add calls, visits or anything you want to keep doing.'), list.some((c) => c.guess) && h('p', { cls: 'soft' }, 'These are starting guesses. Tap one to set how often.')),
     log.length > 0 && h('section', { cls: 'stack' }, h('h2', {}, 'Lately'), h('div', { cls: 'list' }, log.map((l) => h('div', { cls: 'row' }, h('span', { cls: 'grow' }, names[l.item] || 'Something'), h('span', { cls: 'soft' }, dateText(l.day, { month: 'short', day: 'numeric' })))))));
+}
+/* The web: Me in the middle, a slice for every group, and lines between people who know each other. */
+let peopleView = 'web', picked = null, webScroll = null;
+function webPart(state) {
+  const all = people(), dog = { id: 'dog', name: NAME('dog'), group: 'family' }, list = [...all, dog], w = web(list), at = Object.fromEntries(w.nodes.map((n) => [n.id, n])), hub = Object.fromEntries(w.groups.map((g) => [g.name, g])), color = Object.fromEntries(w.groups.map((g, i) => [g.name, `var(--p${(i % 16) + 1})`]));
+  const who = list.find((p) => p.id === picked), near = new Set(who ? [who.id, ...w.links.filter((l) => l.a === who.id || l.b === who.id).flatMap((l) => [l.a, l.b])] : picked ? list.filter((p) => groupsOf(p).includes(picked)).map((p) => p.id) : []), groups = new Set(who ? groupsOf(who) : picked ? [picked] : []);
+  const choosing = (id) => () => { picked = picked === id ? null : id; const n = picked && (at[id] || hub[id]); if (n) webScroll = ((n.x + 480) / 960) * box.scrollWidth - box.clientWidth / 2; render(); };
+  const tap = (el, label, id) => { el.setAttribute('role', 'button'); el.setAttribute('tabindex', '0'); el.setAttribute('aria-label', label); el.setAttribute('aria-pressed', String(picked === id)); const go = choosing(id); el.addEventListener('click', go); el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } }); return el; };
+  const text = (t, x, y, cls) => { const l = t.length > 10 && t.includes(' ') ? [t.slice(0, t.indexOf(' ', t.length > 14 ? 5 : 0)), t.slice(t.indexOf(' ', t.length > 14 ? 5 : 0) + 1)] : [t]; return svg('text', { x, y, class: cls }, ...l.map((s, i) => { const e = svg('tspan', { x, dy: i ? 16 : 0 }); e.textContent = s; return e; })); };
+  const xy = (t, r) => `${(r * Math.sin(t * 2 * Math.PI)).toFixed(1)} ${(-r * Math.cos(t * 2 * Math.PI)).toFixed(1)}`, tint = (el, g) => { el.style.setProperty('--c', color[g]); return el; }, dim = (on) => (picked && !on ? ' dim' : '');
+  const wedges = w.groups.map((g) => tint(svg('path', { class: 'wedge' + dim(groups.has(g.name)), d: g.share > .999 ? 'M0 -470A470 470 0 1 1 -1 -470Z' : `M0 0L${xy(g.from, 470)}A470 470 0 ${g.share > .5 ? 1 : 0} 1 ${xy(g.from + g.share, 470)}Z` }), g.name));
+  const line = (a, b, cls, g) => { const el = svg('path', { class: cls, d: `M${a.x} ${a.y}L${b.x} ${b.y}` }); return g ? tint(el, g) : el; };
+  const spokes = [...w.groups.map((g) => line({ x: 0, y: 0 }, g, 'spoke' + dim(groups.has(g.name)), g.name)), ...w.nodes.map((n) => line(hub[n.group], n, 'spoke' + dim(near.has(n.id) && groups.has(n.group)), n.group)), ...w.also.map((l) => line(hub[l.group], at[l.id], 'spoke also' + dim(near.has(l.id) && groups.has(l.group)), l.group))];
+  const strings = w.links.map((l) => { const a = at[l.a], b = at[l.b], k = Math.hypot(a.x - b.x, a.y - b.y) > 330 ? .35 : .8; return svg('path', { class: 'string' + dim(who ? l.a === who.id || l.b === who.id : near.has(l.a) && near.has(l.b)), d: `M${a.x} ${a.y}Q${((a.x + b.x) / 2) * k} ${((a.y + b.y) / 2) * k} ${b.x} ${b.y}` }); });
+  const hubs = w.groups.map((g) => tap(tint(svg('g', { class: 'hub' + dim(groups.has(g.name)) }, svg('circle', { cx: g.x, cy: g.y, r: 40 }), text(g.name, g.x, g.y + (g.name.length > 10 && g.name.includes(' ') ? -3 : 5), '')), g.name), `${g.name} group`, g.name));
+  const dots = w.nodes.map((n) => tap(tint(svg('g', { class: 'dot2' + dim(near.has(n.id)) }, svg('circle', { cx: n.x, cy: n.y, r: 21 }), text(n.name.slice(0, 1).toUpperCase(), n.x, n.y + 6, 'in'), text(n.name, n.x, n.y + 38, 'name')), n.group), n.name, n.id));
+  const me = svg('g', { class: 'me2' }, svg('circle', { r: 34 }), text('Me', 0, 7, 'in'));
+  const box = h('div', { cls: 'web', tabindex: '-1' }, svg('svg', { viewBox: '-480 -480 960 960', role: 'group', 'aria-label': 'Everyone and how they connect' }, ...wedges, ...spokes, ...strings, me, ...hubs, ...dots));
+  box.addEventListener('scroll', () => { webScroll = box.scrollLeft; }, { passive: true });
+  queueMicrotask(() => { box.scrollLeft = webScroll ?? (box.scrollWidth - box.clientWidth) / 2; });
+  const inGroup = !who && picked ? list.filter((p) => groupsOf(p).includes(picked)) : [], know = who && who.id !== 'dog' ? knownBy(who) : [];
+  return h('section', { cls: 'stack' }, box, picked && (who || inGroup.length > 0) ? h('div', { cls: 'webcard' }, h('div', { cls: 'row' }, h('div', { cls: 'grow' }, h('strong', {}, who ? who.name : picked), h('p', { cls: 'soft' }, who ? [who.rel, groupsOf(who).join(', '), know.length > 0 && `Knows ${know.map((x) => x.name).join(', ')}`, state(who)[0]].filter(Boolean).join('. ') : inGroup.map((p) => p.name).join(', '))), who && h('button', { cls: 'btn main', type: 'button', onclick: () => go(who.id) }, 'Open'), h('button', { cls: 'btn plain', type: 'button', onclick: choosing(picked) }, 'Close'))) : h('p', { cls: 'soft' }, 'Tap a person or a group to see how they connect. Lines between people mean they know each other.'));
 }
 function familyTab() {
   if (person === 'dog') return dogTab();
   const open = people().find((p) => p.id === person); if (open) return personView(open);
   const word = (l) => { const c = l.find((x) => x.left !== null); return !c ? ['Not logged yet', ''] : c.left < 0 ? [`${c.title}: ${-c.left} days late`, 'late'] : c.left === 0 ? [`${c.title}: today`, 'late'] : [`${c.title}: ${c.left} days`, 'ok']; };
   const node = (name, list, onclick) => { const [text, state] = word(list); return h('button', { cls: `node ${state}`, type: 'button', onclick }, h('span', { cls: 'face', 'aria-hidden': 'true' }, name.slice(0, 1).toUpperCase()), h('strong', {}, name), h('span', { cls: 'soft' }, text)); };
-  const branch = (title, group, extra) => h('section', { cls: 'branch' }, h('h2', {}, title), h('div', { cls: 'kids' }, people().filter((p) => (p.group || 'family') === group).map((p) => node(p.name, careDue(p.id), () => go(p.id))), extra));
+  const branch = (title, extra) => h('section', { cls: 'branch' }, h('h2', {}, title), h('div', { cls: 'kids' }, people().filter((p) => homeOf(p) === title).map((p) => node(p.name, careDue(p.id), () => go(p.id))), extra));
   const due = peopleDue().filter((c) => c.left !== null && c.left <= 3);
   return h('div', { cls: 'cols' }, h('header', { cls: 'row' }, h('h1', { cls: 'grow' }, 'Family'), h('button', { cls: 'btn', type: 'button', onclick: () => personSheet() }, 'Add someone')),
-    h('div', { cls: 'tree' }, h('div', { cls: 'node me' }, h('span', { cls: 'face', 'aria-hidden': 'true' }, 'Me')), branch('Family', 'family', node(NAME('dog'), careDue(), () => go('dog'))), branch('Friends and peers', 'peers', !people().some((p) => p.group === 'peers') && h('p', { cls: 'soft' }, 'Nobody here yet.'))),
+    h('div', { cls: 'row wrap', role: 'group', 'aria-label': 'How to show everyone' }, [['web', 'Web'], ['tree', 'Family tree']].map(([id, label]) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(peopleView === id), onclick: () => { peopleView = id; render(); } }, label))),
+    peopleView === 'web' ? webPart((p) => word(p.id === 'dog' ? careDue() : careDue(p.id))) : h('div', { cls: 'tree' }, h('div', { cls: 'node me' }, h('span', { cls: 'face', 'aria-hidden': 'true' }, 'Me')), branch('Family', node(NAME('dog'), careDue(), () => go('dog'))), web(people()).groups.map((g) => g.name).filter((n) => n !== 'Family').map((n) => branch(n))),
     due.length > 0 && h('section', { cls: 'stack' }, h('h2', {}, 'Coming up'), h('div', { cls: 'list' }, due.map((c) => careRow(c, c.pid, c.who)))));
 }
 

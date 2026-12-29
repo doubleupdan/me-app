@@ -140,6 +140,22 @@ input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--sun); flex
 .pie .key .on { background: var(--sky); }
 .pie svg > *, .pie .key button { transition: opacity .15s; }
 .pie.picked svg > :not(.on) { opacity: .3; }
+.bars { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; }
+.bars button { border: 0; background: none; padding: 6px 2px; border-radius: 12px; display: grid; gap: 6px; justify-items: center; min-width: 0; font-size: .85rem; }
+.bars .bar { height: 120px; width: min(100%, 40px); display: flex; align-items: flex-end; border-bottom: 1px solid var(--line); }
+.bars i { display: block; width: 100%; background: var(--soft); border-radius: 4px 4px 0 0; }
+.bars [aria-pressed='true'] { background: var(--card); } .bars [aria-pressed='true'] i { background: var(--sun); }
+.web { overflow-x: auto; background: var(--card); border-radius: 20px; }
+.web svg { display: block; width: 100%; min-width: 780px; max-width: 960px; margin: auto; }
+.web text { fill: var(--ink); text-anchor: middle; font: 600 14px system-ui, sans-serif; pointer-events: none; } .web .in { font: 700 18px var(--head); }
+.web .name { paint-order: stroke; stroke: var(--card); stroke-width: 4px; stroke-linejoin: round; }
+.wedge { fill: var(--c); opacity: .13; stroke: var(--card); stroke-width: 3; } .spoke { stroke: var(--c); stroke-width: 1.5; opacity: .6; fill: none; } .spoke.also { stroke-dasharray: 4 5; }
+.string { stroke: var(--sun); stroke-width: 2.5; fill: none; }
+.hub, .dot2 { cursor: pointer; } .hub circle { fill: var(--sky); stroke: var(--c); stroke-width: 3; } .hub text { font-size: 13px; } .dot2 circle { fill: var(--sky); stroke: var(--c); stroke-width: 3; }
+.web [aria-pressed='true'] circle { stroke: var(--sun); stroke-width: 5; } .me2 circle { fill: var(--sun); } .me2 text { fill: var(--on-sun); }
+.web .dim { opacity: .18; } .wedge.dim { opacity: .04; }
+.webcard { position: sticky; bottom: calc(env(safe-area-inset-bottom) + 88px); background: var(--sky); border: 1px solid var(--line); border-radius: 16px; padding: 14px; }
+.ticks { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 12px; border: 0; padding: 0; margin: 0; } .ticks legend, summary { color: var(--soft); font-size: .92rem; padding: 0 0 8px; } .ticks .row { min-height: 40px; } summary { min-height: 44px; padding-top: 10px; cursor: pointer; }
 .msgs { display: grid; gap: 10px; }
 .msg { padding: 10px 14px; border-radius: 16px; background: var(--card); max-width: 88%; white-space: pre-wrap; overflow-wrap: anywhere; justify-self: start; }
 .msg.me { justify-self: end; background: var(--ink); color: var(--sky); }
