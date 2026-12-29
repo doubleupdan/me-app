@@ -28,7 +28,7 @@ h1, h2, h3, p { margin: 0; }
 h1 { font: 700 1.75rem/1.1 var(--head); text-wrap: balance; }
 h2 { font: 650 1.15rem/1.2 var(--head); }
 
-#app { min-height: 100%; padding: calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 92px); max-width: 640px; margin: 0 auto; }
+#app { min-height: 100%; padding: calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 160px); max-width: 640px; margin: 0 auto; }
 #main { display: grid; gap: 22px; }
 #main > *, .cols > * { min-width: 0; }
 .cols { display: grid; gap: 22px; align-content: start; }
@@ -154,7 +154,7 @@ input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--sun); flex
 .hub, .dot2 { cursor: pointer; } .hub circle { fill: var(--sky); stroke: var(--c); stroke-width: 3; } .hub text { font-size: 13px; } .dot2 circle { fill: var(--sky); stroke: var(--c); stroke-width: 3; }
 .web [aria-pressed='true'] circle { stroke: var(--sun); stroke-width: 5; } .me2 circle { fill: var(--sun); } .me2 text { fill: var(--on-sun); }
 .web .dim { opacity: .18; } .wedge.dim { opacity: .04; }
-.webcard { position: sticky; bottom: calc(env(safe-area-inset-bottom) + 88px); background: var(--sky); border: 1px solid var(--line); border-radius: 16px; padding: 14px; }
+.webcard { position: sticky; bottom: calc(env(safe-area-inset-bottom) + 152px); background: var(--sky); border: 1px solid var(--line); border-radius: 16px; padding: 14px; }
 .ticks { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 12px; border: 0; padding: 0; margin: 0; } .ticks legend, summary { color: var(--soft); font-size: .92rem; padding: 0 0 8px; } .ticks .row { min-height: 40px; } summary { min-height: 44px; padding-top: 10px; cursor: pointer; }
 .msgs { display: grid; gap: 10px; }
 .msg { padding: 10px 14px; border-radius: 16px; background: var(--card); max-width: 88%; white-space: pre-wrap; overflow-wrap: anywhere; justify-self: start; }
@@ -165,6 +165,13 @@ input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--sun); flex
 .chg { display: grid; gap: 10px; padding-block: 12px; border-top: 1px solid var(--line); } .chg .row { align-items: flex-start; min-height: 44px; } .chg input[type=checkbox] { width: 22px; height: 22px; flex: none; margin-top: 2px; } .chg .grow { overflow-wrap: anywhere; }
 .say textarea { background: var(--card); min-height: 84px; resize: vertical; }
 
+#bubble { position: fixed; right: 16px; bottom: calc(env(safe-area-inset-bottom) + 84px); z-index: 6; display: grid; justify-items: end; gap: 12px; pointer-events: none; }
+#bubble > * { pointer-events: auto; }
+.blob { position: relative; width: 56px; height: 56px; border: 0; border-radius: 50%; background: var(--sun); color: var(--on-sun); display: grid; place-items: center; box-shadow: 0 6px 20px rgb(0 0 0 / .35); }
+.blob svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.blob i { position: absolute; top: 2px; right: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--bad); border: 2px solid var(--sky); }
+.pop { width: min(380px, calc(100vw - 32px)); max-height: min(560px, calc(100dvh - 190px)); display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 16px; box-shadow: 0 14px 44px rgb(0 0 0 / .4); }
+.pop .msgs { overflow-y: auto; overscroll-behavior: contain; align-content: start; } .pop .msg:not(.me), .pop .say textarea { background: var(--sky); } .pop .say textarea { min-height: 60px; }
 #alarm { position: fixed; inset: 0; z-index: 20; display: grid; align-content: center; justify-items: center; text-align: center; gap: 18px; padding: 32px 24px; background: linear-gradient(#1c1b33, #4b3b72 58%, #e9815b); color: #fff6e8; }
 #alarm .clock, #bedside .clock { font: 700 clamp(5rem, 27vw, 9rem)/.95 var(--head); font-variant-numeric: tabular-nums; }
 #alarm h1 { font-size: 2rem; }
@@ -181,6 +188,7 @@ input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--sun); flex
   nav button { flex: none; max-width: none; padding: 10px 2px; }
   .split { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; align-items: start; }
   dialog { margin: auto; border-radius: 22px; }
+  #bubble { right: 24px; bottom: 24px; } .webcard { bottom: 92px; } .pop { max-height: min(600px, calc(100dvh - 130px)); }
 }
 @media (max-width: 959px) { .split { display: grid; gap: 22px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

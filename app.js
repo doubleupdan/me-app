@@ -903,26 +903,48 @@ function familyTab() {
 
 /* ---------- Maghbu ---------- */
 let who = 'maghbu', chatLog = [], thinking = false;
-function talkTab() {
-  const notes = S.get('notes', { items: [] }).items.filter((n) => !n.del);
-  const box = h('textarea', { 'aria-label': who === 'claude' ? 'Message for Claude Code' : 'Message for Maghbu', placeholder: who === 'claude' ? 'What should change in the app or the routine?' : 'Took a nap from 12:30 to 5 PM' });
-  const send = async () => {
-    const text = box.value.trim(); if (!text || thinking) return;
-    box.value = ''; box.blur();
-    if (who === 'claude') { S.update('notes', { items: [] }, (d) => d.items.push({ id: uid(), text, day: nowT().day, status: 'new' })); toast('Saved for Claude Code'); return; }
-    chatLog.push(['me', text]);
-    const noted = noteDay(text); if (noted) { chatLog.push(['bot', noted.reply, noted.undo]); render(); return; }
-    thinking = true; render();
-    try { chatLog.push(['bot', await S.chat(text)]); loadTables(); } catch (e) { chatLog.push(['bot', `${e.message} Check your tasks before sending it again.`]); }
-    thinking = false; render();
-  };
-  const tab = (id, label) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(who === id), onclick: () => { who = id; render(); } }, label);
-  const list = who === 'claude' ? notes.slice(-20).map((n) => [h('div', { cls: 'msg me' }, n.text), h('div', { cls: 'msg' }, n.reply || (n.status === 'done' ? 'Done.' : 'Waiting for Claude Code.'))]) : chatLog.map((m) => h('div', { cls: `msg ${m[0] === 'me' ? 'me' : ''}` }, m[1], m[2] && h('button', { cls: 'btn plain', type: 'button', onclick: () => { m[2](); m[1] = 'Taken back. Your day is how it was.'; m[2] = null; render(); } }, 'Undo')));
-  return h('div', { cls: 'cols', style: 'max-width:640px' }, h('h1', {}, 'Maghbu'), h('div', { cls: 'row wrap' }, tab('maghbu', 'Talk to Maghbu'), tab('claude', 'Change the app')),
-    h('p', { cls: 'soft' }, who === 'claude' ? 'Notes wait here until you tell Claude Code “check my app notes”. Answers show up under each one.' : 'Say what you did and when, any time of day, and your schedule updates to match. “I’m driving now” starts something and “I’m done” ends it. You can ask Maghbu anything else too.'),
-    h('div', { cls: 'msgs' }, list, thinking && h('div', { cls: 'msg soft' }, 'Thinking…')),
-    h('div', { cls: 'say' }, box, h('button', { cls: 'btn main', type: 'button', onclick: send, disabled: thinking }, who === 'claude' ? 'Save note' : 'Send')));
+const CHAT_ICON = 'M4 5h16v11H9l-5 4z';
+const canTalk = () => settings() && (S.state.preview || S.state.session);
+const talkTo = (id) => { who = id; render(); };
+const chatPick = () => h('div', { cls: 'row wrap' }, [['maghbu', 'Talk to Maghbu'], ['claude', 'Change the app']].map(([id, label]) => h('button', { cls: 'chip', type: 'button', 'aria-pressed': String(who === id), onclick: () => talkTo(id) }, label)));
+const chatHelp = () => (who === 'claude' ? 'Notes wait here until you tell Claude Code “check my app notes”. Answers show up under each one.' : 'Say what you did and when, any time of day, and your schedule updates to match. “I’m driving now” starts something and “I’m done” ends it. You can ask Maghbu anything else too.');
+const chatList = () => [who === 'claude' ? HAVE(S.get('notes', { items: [] }).items).slice(-20).map((n) => [h('div', { cls: 'msg me' }, n.text), h('div', { cls: 'msg' }, n.reply || (n.status === 'done' ? 'Done.' : 'Waiting for Claude Code.'))]) : chatLog.map((m) => h('div', { cls: `msg ${m[0] === 'me' ? 'me' : ''}` }, m[1], m[2] && h('button', { cls: 'btn plain', type: 'button', onclick: () => { m[2](); m[1] = 'Taken back. Your day is how it was.'; m[2] = null; render(); } }, 'Undo'))),
+  thinking && who === 'maghbu' && h('div', { cls: 'msg soft' }, 'Thinking…')];
+async function sendChat(text) {
+  if (who === 'claude') { S.update('notes', { items: [] }, (d) => d.items.push({ id: uid(), text, day: nowT().day, status: 'new' })); toast('Saved for Claude Code'); return; }
+  chatLog.push(['me', text]);
+  const answer = (...m) => { chatLog.push(['bot', ...m]); if (!bubble && tab !== 'talk') unread = true; };
+  const noted = noteDay(text); if (noted) { answer(noted.reply, noted.undo); render(); return; }
+  thinking = true; render();
+  try { answer(await S.chat(text)); loadTables(); } catch (e) { answer(`${e.message} Check your tasks before sending it again.`); }
+  thinking = false; render();
 }
+function chatBox() {
+  const box = h('textarea', { 'aria-label': who === 'claude' ? 'Message for Claude Code' : 'Message for Maghbu', placeholder: who === 'claude' ? 'What should change in the app or the routine?' : 'Took a nap from 12:30 to 5 PM' });
+  const send = () => { const text = box.value.trim(); if (!text || thinking) return; box.value = ''; if (!bubble) box.blur(); sendChat(text); };
+  /* With a keyboard, Enter sends and Shift with Enter starts a new line. */
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); send(); } });
+  return h('div', { cls: 'say' }, box, h('button', { cls: 'btn main', type: 'button', onclick: send, disabled: thinking }, who === 'claude' ? 'Save note' : 'Send'));
+}
+const talkTab = () => h('div', { cls: 'cols', style: 'max-width:640px' }, h('h1', {}, 'Maghbu'), chatPick(), h('p', { cls: 'soft' }, chatHelp()), h('div', { cls: 'msgs' }, chatList()), chatBox());
+/* The same chat in a bubble, on every other page. What he is typing stays put while the rest redraws. */
+let bubble = false, unread = false, bubbleKey = '';
+function popBubble(on) { bubble = on; if (on) unread = false; bubbleKey = ''; drawBubble(); const el = $('bubble').querySelector(on ? 'textarea' : '.blob'); if (!on || matchMedia('(pointer: fine)').matches) el?.focus(); }
+function drawBubble() {
+  const el = $('bubble'), key = [bubble, unread, who].join(); el.hidden = !canTalk() || tab === 'talk'; if (el.hidden) { bubble = false; bubbleKey = ''; el.replaceChildren(); return; }
+  if (key !== bubbleKey) {
+    const old = el.querySelector('textarea')?.value || '', icon = svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, svg('path', { d: bubble ? 'M6 6l12 12M18 6L6 18' : CHAT_ICON }));
+    el.replaceChildren(...[bubble && h('section', { cls: 'pop', role: 'dialog', 'aria-label': 'Maghbu' }, h('h2', {}, 'Maghbu'), chatPick(), h('div', { cls: 'msgs' }), chatBox()), h('button', { cls: 'blob', type: 'button', 'aria-expanded': String(bubble), 'aria-label': bubble ? 'Close Maghbu' : unread ? 'Open Maghbu, new answer' : 'Open Maghbu', onclick: () => popBubble(!bubble) }, icon, unread && h('i', { 'aria-hidden': 'true' }))].filter(Boolean));
+    if (bubble && old) el.querySelector('textarea').value = old;
+    bubbleKey = key;
+  }
+  if (!bubble) return;
+  const list = el.querySelector('.msgs'), items = chatList().flat(3).filter(Boolean), more = items.length !== +list.dataset.n;
+  list.replaceChildren(...(items.length ? items : [h('p', { cls: 'soft' }, chatHelp())])); list.dataset.n = items.length;
+  if (more) list.scrollTop = list.scrollHeight;
+  el.querySelector('.say .btn').disabled = thinking;
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && bubble && !sheet.open) popBubble(false); });
 
 /* ---------- alarms while the app is open ---------- */
 const rung = new Set();
@@ -972,7 +994,7 @@ const TABS = {
   money: ['Money', moneyTab, 'M3 7h18v11H3zM3 11h18M7 15h3'],
   goals: ['Goals', goalsTab, 'M6 21V4M6 4h11l-2.5 4L17 12H6'],
   family: ['Family', familyTab, 'M12 3a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5zM12 8v4M5 16v-4h14v4M5 16a2.200 2.200 0 1 0 0 4.400 2.200 2.200 0 0 0 0-4.400zM19 16a2.200 2.200 0 1 0 0 4.400 2.200 2.200 0 0 0 0-4.400z'],
-  talk: ['Maghbu', talkTab, 'M4 5h16v11H9l-5 4z'],
+  talk: ['Maghbu', talkTab, CHAT_ICON],
 };
 let tab = 'today';
 function drawNav() {
@@ -998,6 +1020,7 @@ function banner() {
     h('button', { cls: 'btn plain', type: 'button', onclick: () => setupSheet(false) }, 'Settings'));
 }
 function render() {
+  drawBubble();
   const main = $('main'), a = document.activeElement;
   if (sheet.open || (main.contains(a) && /^(TEXTAREA|INPUT)$/.test(a.tagName) && a.value && a.type !== 'time' && settings())) return;
   if (!S.state.preview && !S.state.session) { $('nav').hidden = true; main.replaceChildren(gate()); return; }
@@ -1022,7 +1045,7 @@ if ('serviceWorker' in navigator) {
   /* A new version switches itself on, but never in the middle of something. */
   let had = Boolean(navigator.serviceWorker.controller), touched = Date.now(), waiting = null;
   for (const e of ['pointerdown', 'keydown']) addEventListener(e, () => { touched = Date.now(); }, { passive: true });
-  const busy = () => { const a = document.activeElement; return sheet.open || thinking || !$('alarm').hidden || !$('bedside').hidden || (/^(TEXTAREA|INPUT)$/.test(a?.tagName) && a.value) || (!document.hidden && Date.now() - touched < 15000); };
+  const busy = () => { const a = document.activeElement; return sheet.open || thinking || $('bubble').querySelector('textarea')?.value || !$('alarm').hidden || !$('bedside').hidden || (/^(TEXTAREA|INPUT)$/.test(a?.tagName) && a.value) || (!document.hidden && Date.now() - touched < 15000); };
   const swap = () => { if (busy()) return; clearInterval(waiting); sessionStorage.setItem('mii-updated', JSON.stringify({ tab, moneyView })); location.reload(); };
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had) { had = true; return; } waiting ||= setInterval(swap, 3000); });
   navigator.serviceWorker.addEventListener('message', (e) => openBlock(e.data?.open));
