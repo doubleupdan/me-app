@@ -168,6 +168,7 @@ input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--sun); flex
 .say { display: grid; gap: 10px; }
 .chg { display: grid; gap: 10px; padding-block: 12px; border-top: 1px solid var(--line); } .chg .row { align-items: flex-start; min-height: 44px; } .chg input[type=checkbox] { width: 22px; height: 22px; flex: none; margin-top: 2px; } .chg .grow { overflow-wrap: anywhere; }
 .say textarea { background: var(--card); min-height: 84px; resize: vertical; }
+.say.big textarea { min-height: min(42vh, 300px); font-size: 1.1rem; line-height: 1.5; } .chg details .stack { padding-top: 6px; } .chg [hidden] { display: none; }
 
 #bubble { position: fixed; right: 16px; bottom: calc(env(safe-area-inset-bottom) + 84px); z-index: 6; display: grid; justify-items: end; gap: 12px; pointer-events: none; }
 #bubble > * { pointer-events: auto; }

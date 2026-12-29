@@ -4,6 +4,7 @@ import * as A from './alarm.js';
 import * as B from './bank.js';
 import { didOn, readDay, record, settle, stopOpen, unsettle } from './did.js';
 import { readChange } from './change.js';
+import { readUpdate } from './update.js';
 import { addMonth, billCost, billTaken, byDate, dateIn, stillAhead, loanTaken, payState, tidy, slices, splitWeek, bookOf } from './tasks.js';
 import { spending, periodOf, periods, breakdown } from './history.js';
 import { patterns, tips, reasons } from './patterns.js';
@@ -201,19 +202,23 @@ let lastChange = null;
 const Hear = window.SpeechRecognition || window.webkitSpeechRecognition;
 function micButton(box, say) {
   if (!Hear) return null;
-  let r = null, base = '';
-  const word = (t) => { btn.textContent = t; btn.setAttribute('aria-pressed', String(Boolean(r))); };
-  const stop = () => { const x = r; r = null; x?.stop(); word('Talk'); };
-  const btn = h('button', { cls: 'btn', type: 'button', 'aria-pressed': 'false', onclick: () => {
-    if (r) { stop(); return; }
-    r = new Hear(); r.lang = 'en-US'; r.continuous = true; r.interimResults = true; base = box.value.trim(); const mine = r;
-    r.onresult = (e) => { if (!box.isConnected) return; box.value = [base, [...e.results].map((x) => x[0].transcript.trim()).join(' ')].filter(Boolean).join(' '); };
-    r.onerror = (e) => { if (e.error !== 'aborted') say(e.error === 'not-allowed' || e.error === 'service-not-allowed' ? 'The microphone is blocked. Allow it for Mii in the browser, or type it.' : e.error === 'no-speech' ? 'I did not hear anything. Tap Talk and try again.' : 'Voice did not work just now. Type it, or use the microphone on your keyboard.'); };
-    r.onend = () => { if (r === mine) { r = null; word('Talk'); } };
-    try { r.start(); say('Listening. Tap Stop when you are finished.'); word('Stop'); } catch { stop(); say('Voice did not start. Type it instead.'); }
-  } }, 'Talk');
+  let r = null, on = false, quiet = 0;
+  const show = () => { btn.textContent = on ? 'Stop' : 'Talk'; btn.setAttribute('aria-pressed', String(on)); };
+  const stop = (drop) => { const x = r; r = null; on = false; if (x) { x.drop = drop === true; x.stop(); } show(); };
+  const listen = () => {
+    const mine = r = new Hear(), base = box.value.trim(); let heard = false;
+    mine.lang = 'en-US'; mine.continuous = true; mine.interimResults = true;
+    mine.onresult = (e) => { if (!box.isConnected || mine.drop) return; heard = true; quiet = 0; box.value = [base, [...e.results].map((x) => x[0].transcript.trim()).join(' ')].filter(Boolean).join(' '); box.scrollTop = box.scrollHeight; };
+    mine.onerror = (e) => { if (e.error === 'aborted' || e.error === 'no-speech' || r !== mine) return; r = null; on = false; show(); say(e.error === 'not-allowed' || e.error === 'service-not-allowed' ? 'The microphone is blocked. Allow it for Mii in the browser, or type it.' : 'Voice did not work just now. Type it, or use the microphone on your keyboard.'); };
+    /* The browser stops by itself after a pause, so start again until he taps Stop. */
+    mine.onend = () => { if (r !== mine) return; r = null; if (on && box.isConnected && (heard || ++quiet < 4)) { try { listen(); return; } catch { /* falls through */ } } on = false; show(); if (!heard) say('I stopped listening because it was quiet. Tap Talk to go on.'); };
+    mine.start();
+  };
+  const go = () => { if (on) return; on = true; quiet = 0; try { listen(); say('Listening. Take your time, pauses are fine. You can type too.'); } catch { r = null; on = false; say('Voice did not start. Type it instead.'); } show(); };
+  const btn = h('button', { cls: 'btn', type: 'button', 'aria-pressed': 'false', onclick: () => { if (on) stop(); else go(); } }, 'Talk');
+  box.addEventListener('input', () => { if (on) { stop(true); say('You are typing now. Tap Talk to go back to your voice.'); } });
   sheet.addEventListener('close', stop, { once: true });
-  return { btn, stop };
+  return { btn, stop, go };
 }
 function changeSheet(day, text = '') {
   const box = h('textarea', { name: 'text', rows: 5, value: text, required: true, 'aria-label': 'What changed', placeholder: `Didn’t drive, still coding. Walked ${NAME('dog')} and she’s been fed.` });
@@ -260,7 +265,7 @@ function applyChange(day, items, { text = '', why = '' } = {}) {
     undo.push(() => editDay(day, (d) => { const b = d.blocks.find((y) => y.id === id); if (b) b.del = true; }));
   }
   undo.push(() => S.update('changes', NO_LOG, (d) => { const x = d.items.find((y) => y.id === logId); if (x) x.del = true; }));
-  lastChange = { day, undo: () => { for (const f of undo.reverse()) f(); editDay(day, (d) => { for (const [id, st] of Object.entries(before)) d.status[id] = st; }); lastChange = null; render(); toast('Taken back'); } };
+  lastChange = { day, undo: (quiet) => { for (const f of undo.reverse()) f(); editDay(day, (d) => { for (const [id, st] of Object.entries(before)) d.status[id] = st; }); lastChange = null; if (quiet === true) return; render(); toast('Taken back'); } };
 }
 
 /* Planned against real, over the last four weeks. */
@@ -277,18 +282,112 @@ function patternsPart() {
     why.length > 0 && h('p', { cls: 'soft' }, `What got in the way: ${why.map(([k, c]) => `${k.toLowerCase()} (${c})`).join(', ')}.`),
     log.length > 0 && fold('changelog', `Changes of plans, ${log.length}`, h('div', { cls: 'list' }, log.slice(0, 20).map((c) => h('div', { cls: 'item' }, h('span', { cls: 'soft num' }, `${dateText(c.day, { weekday: 'short', month: 'short', day: 'numeric' })}, ${clock(c.at)}${c.why ? `. ${c.why}` : ''}`), c.text && h('span', {}, `“${c.text}”`), h('span', { cls: c.text ? 'soft' : '' }, said(c))))), { shut: true, small: true })]);
 }
-/* The end of the day in three answers. It sits near the top, and shows what he said once it is done. */
+/* The start and the end of the day. One box takes everything he says, he checks it, and it goes where it belongs. */
+const TALK = {
+  close: { title: 'Close out the day', ask: 'How did today go?', hint: 'Say everything: what you did, what you didn’t, your energy, a win, a miss, money, and anything for tomorrow, this week or later.', eg: 'Energy was a 4. Didn’t drive, coded from 12 to 5. Spent $40 on groceries. Tomorrow I need to call the bank at 10. My win was…' },
+  start: { title: 'Start the day', ask: 'What’s the plan today?', hint: 'Say how you feel, the main thing for today, and anything you need to do today or later.', eg: 'I feel good. Main thing is finishing the site. I need to call the bank at 10 and buy dog food.' },
+};
 function closePart(day, min) {
-  const c = dayDoc(day).checkin, late = min >= 1140;
-  if (c) return h('button', { cls: 'close done', type: 'button', onclick: () => closeOutSheet(day) }, h('strong', {}, `Day closed, energy ${c.energy} of 5`), c.win && h('span', {}, `Win: ${c.win}`), c.miss && h('span', {}, `Miss: ${c.miss}`), h('span', { cls: 'soft' }, 'Tap to change it'));
-  return h('section', { cls: `close ${late ? 'late' : ''}` }, h('h2', {}, 'Close out the day'), h('p', { cls: 'soft' }, late ? 'Your energy, one win, and one miss. It takes a minute and feeds your patterns.' : 'Do this before bed: your energy, one win, and one miss.'), h('button', { cls: `btn ${late ? 'main' : ''}`, type: 'button', onclick: () => closeOutSheet(day) }, late ? 'Close out the day' : 'Do it now'));
+  const c = dayDoc(day).checkin, late = min >= 1140, today = day === nowT().day;
+  if (c) return h('button', { cls: 'close done', type: 'button', onclick: () => closeOutSheet(day) }, h('strong', {}, `Day closed, energy ${c.energy} of 5`), c.win && h('span', {}, `Win: ${c.win}`), c.miss && h('span', {}, `Miss: ${c.miss}`), dayNotes(day), h('span', { cls: 'soft' }, 'Tap to change it or add more'));
+  return h('section', { cls: `close ${late ? 'late' : ''}` }, h('h2', {}, today ? 'Close out the day' : `Close out ${dateText(day, { weekday: 'long' })}`), h('p', { cls: 'soft' }, late ? 'Talk or type your whole day. Mii fills in the rest.' : 'Do this before bed. Talk or type your whole day, and Mii fills in the rest.'), h('button', { cls: `btn ${late ? 'main' : ''}`, type: 'button', onclick: () => closeOutSheet(day) }, late ? 'Close out the day' : 'Do it now'));
 }
+function startPart(day) {
+  const c = dayDoc(day).start;
+  if (c) return h('button', { cls: 'close done', type: 'button', onclick: () => talkSheet(day, 'start') }, h('strong', {}, c.focus ? `Today: ${c.focus}` : 'Day started'), h('span', { cls: 'soft' }, `Energy ${c.energy} of 5 this morning. Tap to add more`));
+  return h('section', { cls: 'close late' }, h('h2', {}, 'Start the day'), h('p', { cls: 'soft' }, 'Talk or type what is on for today. Mii puts it in your plan.'), h('button', { cls: 'btn main', type: 'button', onclick: () => talkSheet(day, 'start') }, 'Start the day'));
+}
+const dayNotes = (day) => HAVE(dayDoc(day).notes).map((n) => h('span', {}, `Note: ${n.text}`));
+const ENERGY = [['1', '1, empty'], ['2', '2, low'], ['3', '3, okay'], ['4', '4, good'], ['5', '5, great']];
+/* Closed already: change the answers, or say more. */
 function closeOutSheet(day) {
-  const c = dayDoc(day).checkin || {};
-  openSheet('Close out the day', [
-    choose('Energy today', 'energy', String(c.energy || 3), [['1', '1, empty'], ['2', '2, low'], ['3', '3, okay'], ['4', '4, good'], ['5', '5, great']]),
-    field('One win', 'win', c.win, { rows: 2 }, 'textarea'), field('One miss, and what gets in the way', 'miss', c.miss, { rows: 2 }, 'textarea')], null,
-  (v) => { editDay(day, (d) => { d.checkin = { energy: Number(v.energy), win: v.win, miss: v.miss }; d.status = { ...d.status, checkin: { s: 'done', at: nowT().min } }; }); toast('Day closed. Good night.'); });
+  const c = dayDoc(day).checkin; if (!c) { talkSheet(day, 'close'); return; }
+  openSheet('Close out the day', [choose('Energy today', 'energy', String(c.energy || 3), ENERGY), field('One win', 'win', c.win, { rows: 2 }, 'textarea'), field('One miss, and what gets in the way', 'miss', c.miss, { rows: 2 }, 'textarea')],
+    h('button', { cls: 'btn', type: 'button', onclick: () => talkSheet(day, 'close') }, 'Say more'),
+    (v) => { editDay(day, (d) => { d.checkin = { ...d.checkin, energy: Number(v.energy), win: v.win, miss: v.miss }; }); toast('Saved'); });
+}
+function talkSheet(day, mode, text = '') {
+  const w = TALK[mode], box = h('textarea', { name: 'text', rows: 9, value: text, 'aria-label': w.ask, placeholder: w.eg });
+  const line = h('p', { cls: 'soft', role: 'status' }, Hear ? 'Tap Talk, or type it.' : 'Type it, or use the microphone on your keyboard.');
+  const mic = micButton(box, (t) => { line.textContent = t; });
+  openSheet(w.title, [h('p', {}, w.hint), h('div', { cls: 'say big' }, box), line, Hear && h('p', { cls: 'soft' }, 'Your browser’s voice service turns what you say into text.')], mic?.btn, (v) => { mic?.stop(true); reviewSheet(day, mode, v.text.trim()); return false; }, 'Next');
+  box.focus(); if (!text) mic?.go();
+}
+const WHERE = [['task', 'Task list'], ['plan', 'That day’s plan'], ['date', 'Dates coming up'], ['goal', 'What we’re working on'], ['note', 'Just a note']];
+const nearDay = (d) => { const n = nowT().day; return d === n ? 'today' : d === P.addDays(n, 1) ? 'tomorrow' : dateText(d, { weekday: 'short', month: 'short', day: 'numeric' }); };
+const whenSaid = (d) => (!d ? 'no date yet' : d.length === 4 ? `any time in ${d}` : d.length === 7 ? dateText(d + '-15', { month: 'long', year: 'numeric' }) : nearDay(d));
+function reviewSheet(day, mode, text) {
+  const n = nowT(), min = day === n.day ? n.min : 1439, live = budget(), old = dayDoc(day)[mode === 'close' ? 'checkin' : 'start'] || {};
+  const got = readUpdate(text, { day, min, mode, names: settings().names, blocks: plan(day).blocks, did: didOn(dayDoc(day)), blocksOn: (d) => plan(d).blocks, tasks: openTasks(), bills: live.bills, owed: live.owed, funds: HAVE(S.get('funds', { items: [] }).items), limits: live.limits, milestones: HAVE(S.get('milestones', { items: [] }).items), projects: HAVE(S.get('projects', { items: [] }).items) });
+  const cur = (x) => money(x.amount, x.cur), what = { skip: () => 'Didn’t do', done: () => 'Done', did: () => 'What you did', add: () => 'Add to today', keep: () => 'Already there', stop: () => 'Finished', finish: () => 'Check off your task list', project: () => 'Mark finished in what we’re working on', bill: (x) => `Mark paid for ${monthName(payState(live.bills.find((b) => b.id === x.id)?.paid, monthOf(day)).next, { month: 'long' })}${x.amount ? `, really cost ${money(x.amount, live.bills.find((b) => b.id === x.id)?.cur)}` : ''}`, save: (x) => `Add ${cur(x)} to what you saved`, money: (x) => (x.kind === 'compound' ? 'Log on the compound account' : `Log ${cur(x)}, ${KINDS.find(([k]) => k === x.kind)[1].toLowerCase()}`), bro: (x) => `${x.on ? 'Works' : 'Off'} ${nearDay(x.date)}`, pickup: (x) => `${cap(nearDay(x.date))} at ${clock(x.s)}`, wake: (x) => `Alarm ${nearDay(x.date)} at ${clock(x.s)}`, redate: (x) => `Move the date to ${whenSaid(x.date)}`, off: (x) => `Skip it ${nearDay(x.date)}`,
+    task: (x) => `Task, ${whenSaid(x.date)}`, plan: (x) => `In the plan ${nearDay(x.date)}, ${clock(x.s)}`, date: (x) => `Dates coming up, ${whenSaid(x.date)}`, goal: (x) => `What we’re working on, ${whenSaid(x.date)}`, note: () => 'Kept as a note on this day' };
+  const items = got.items, soon = mode === 'close' ? P.addDays(day, 1) : day;
+  const row = (x, i) => {
+    const line = h('span', { cls: 'soft', style: 'display:block' }), name = h('strong', {}, x.title), tell = (y) => { line.textContent = [what[y.type](y), y.back ? 'Yesterday' : '', y.note, y.type === 'keep' && `Since ${clock(y.s)}`, y.guess && 'The time is a guess, fix it here'].filter(Boolean).join('. '); };
+    tell(x);
+    const body = [h('label', { cls: 'row' }, h('input', { type: 'checkbox', name: `on-${i}`, checked: true }), h('span', { cls: 'grow' }, name, line))];
+    if (x.type === 'did' || x.type === 'add') body.push(h('div', { cls: 'two' }, field('Starts', `s-${i}`, P.toHM(x.s), { type: 'time', required: true }), field(x.type === 'did' ? 'Ended, blank if still going' : 'Ends', `e-${i}`, x.e == null ? '' : P.toHM(x.e), { type: 'time', required: x.type === 'add' })));
+    if (WHERE.some(([k]) => k === x.type)) {
+      const time = h('div', { cls: 'two' }, field('Starts', `s-${i}`, P.toHM(x.s ?? 720), { type: 'time' }), field('Ends', `e-${i}`, P.toHM(x.e ?? 750), { type: 'time' })), at = field(x.date && x.date.length < 10 ? `Exact day, or leave blank for ${whenSaid(x.date)}` : 'Day', `day-${i}`, x.date?.length === 10 ? x.date : '', { type: 'date' });
+      const more = h('details', {}, h('summary', {}, 'Change'), h('div', { cls: 'stack' }, field('What', `title-${i}`, x.title), choose('Put it in', `type-${i}`, x.type, WHERE), at, time));
+      const draw = () => { const y = moved(x, i, Object.fromEntries(new FormData(more.closest('form'))), soon); name.textContent = y.title; at.hidden = y.type === 'note'; time.hidden = y.type !== 'plan'; tell(y); };
+      more.addEventListener('input', draw); at.hidden = x.type === 'note'; time.hidden = x.type !== 'plan'; body.push(more);
+    }
+    return h('div', { cls: 'chg' }, body);
+  };
+  const skips = items.some((x) => x.type === 'skip' && !x.moved), energy = String(got.energy || old.energy || 3);
+  openSheet('Is this right?', [
+    choose(mode === 'close' ? 'Energy today' : 'Energy this morning', 'energy', energy, ENERGY), !got.energy && !old.energy && h('p', { cls: 'soft' }, 'You did not say your energy, so pick it here.'), got.guess && h('p', { cls: 'soft' }, 'Your energy is a guess from how you said it felt.'),
+    mode === 'close' ? [field('One win', 'win', got.win || old.win, { rows: 2 }, 'textarea'), field('One miss, and what gets in the way', 'miss', got.miss || old.miss, { rows: 2 }, 'textarea')] : field('The main thing today', 'focus', got.focus || old.focus || items.find((x) => (x.type === 'plan' || x.type === 'task') && x.date === day)?.title, {}),
+    skips && choose('What got in the way? Only if you want to say', 'why', '', [['', 'Skip this'], ...WHY.map((x) => [x, x])]),
+    items.length > 0 ? [h('h3', {}, 'What I’ll fill in'), h('p', { cls: 'soft' }, 'Uncheck anything that is wrong.'), h('div', { cls: 'stack' }, items.map(row))] : text && h('p', { cls: 'soft' }, 'Nothing else to fill in from what you said.')],
+    h('button', { cls: 'btn', type: 'button', onclick: () => talkSheet(day, mode, text) }, 'Back'),
+    (v) => {
+      const picked = items.map((x, i) => {
+        if (!v[`on-${i}`] || x.type === 'keep') return null;
+        if (v[`type-${i}`]) return moved(x, i, v, soon);
+        if (!v[`s-${i}`]) return x;
+        const s = P.toMin(v[`s-${i}`]), e = v[`e-${i}`] ? P.toMin(v[`e-${i}`]) : null; return { ...x, s, e: e == null ? null : e <= s ? e + 1440 : e };
+      }).filter(Boolean);
+      applyUpdate(day, mode, picked, { text, why: v.why || '', energy: Number(v.energy), win: v.win?.trim(), miss: v.miss?.trim(), focus: v.focus?.trim() });
+      toast(mode === 'close' ? 'Day closed. Good night.' : 'Day started. Go get it.');
+    }, mode === 'close' ? 'Close the day' : 'Start the day');
+}
+/* What he changed under "Change". A plan needs a day; without one it is a task. */
+function moved(x, i, v, soon) {
+  const type = v[`type-${i}`], title = v[`title-${i}`].trim() || x.title, date = v[`day-${i}`] || (x.date?.length < 10 && (type === 'date' || type === 'goal') ? x.date : ''), s = P.toMin(v[`s-${i}`] || '12:00'), e = P.toMin(v[`e-${i}`] || '12:30');
+  return { type, title, kind: x.kind || 'self', date: type === 'goal' ? date : date || soon, ...(type === 'plan' && { s, e: e <= s ? e + 1440 : e }) };
+}
+const ownBlocks = (d, day) => { const type = plan(day).facts.type; if (!d.blocks || d.blocksType !== type) { d.blocks = structuredClone(templates()[type].blocks); d.blocksType = type; } return d.blocks; };
+function applyUpdate(day, mode, items, { text, why, energy, win, miss, focus }) {
+  const undo = [], n = nowT(), put = (key, fallback, list, row) => { S.update(key, fallback, (d) => { (d[list] ||= []).push(row); }); undo.push(() => S.update(key, fallback, (d) => { const x = d[list].find((y) => y.id === row.id); if (x) x.del = true; })); };
+  const change = (key, fallback, list, id, fn) => { let was; S.update(key, fallback, (d) => { const x = d[list].find((y) => y.id === id); if (!x) return; was = structuredClone(x); fn(x, d); }); if (was) undo.push(() => S.update(key, fallback, (d) => { const x = d[list].find((y) => y.id === id); for (const k of Object.keys(x)) if (!(k in was)) x[k] = null; Object.assign(x, was); })); };
+  const dayField = (on, key, value) => { const was = dayDoc(on)[key] ?? null; editDay(on, (d) => { d[key] = value; }); undo.push(() => editDay(on, (d) => { d[key] = was; })); };
+  /* Days that change type (his brother working or not) go first, so plans land in the right one. */
+  for (const x of items.filter((y) => y.type === 'bro')) dayField(x.date, 'bro', x.on);
+  /* Closing out after midnight: "add to today" means the day that just began. */
+  const past = day < n.day, own = items.filter((x) => ['skip', 'done', 'did', 'stop'].includes(x.type) || (x.type === 'add' && !past));
+  if (own.length) { applyChange(day, own, { text, why }); const back = lastChange.undo; undo.push(() => back(true)); }
+  for (const x of items) {
+    if (x.type === 'task') { if (!openTasks().some((t) => t.title.toLowerCase() === x.title.toLowerCase())) put('taskNotes', NO_NOTES, 'mine', { id: uid(), title: x.title, due_date: x.date, status: 'pending', day: n.day }); }
+    else if (x.type === 'plan' || (x.type === 'add' && past)) { const on = x.date || n.day, id = uid(); editDay(on, (d) => { ownBlocks(d, on).push({ id, title: x.title, kind: x.kind || 'self', alarm: 'nag', t: P.toHM(x.s), e: P.toHM(x.e) }); }); undo.push(() => editDay(on, (d) => { const b = d.blocks?.find((y) => y.id === id); if (b) b.del = true; })); }
+    else if (x.type === 'date') put('milestones', { items: [] }, 'items', { id: uid(), title: x.title, date: x.date, note: '' });
+    else if (x.type === 'goal') put('projects', { items: [] }, 'items', { id: uid(), title: x.title, area: 'Personal', status: 'todo', owner: 'me', next: '', by: x.date });
+    else if (x.type === 'note') put('day:' + day, {}, 'notes', { id: uid(), text: x.title });
+    else if (x.type === 'redate') change('milestones', { items: [] }, 'items', x.id, (m) => { m.date = x.date; });
+    else if (x.type === 'project') change('projects', { items: [] }, 'items', x.id, (m) => { m.status = 'done'; });
+    else if (x.type === 'save') change('funds', { items: [] }, 'items', x.id, (f, d) => { const r = d.rate || 64, a = x.cur === (f.cur || 'USD') ? x.amount : x.cur === 'PHP' ? x.amount / r : x.amount * r; f.saved = Math.round(((f.saved || 0) + a) * 100) / 100; });
+    else if (x.type === 'bill') change('budget', NO_BUDGET, 'bills', x.id, (b) => { const k = payState(b.paid, monthOf(day)).next; b.paid = { ...b.paid, [k]: k === monthOf(day) ? true : monthOf(day) }; b.on = { ...b.on, [k]: day }; if (x.amount) b.cost = { ...b.cost, [k]: x.amount }; });
+    else if (x.type === 'money') { const key = 'money:' + monthOf(day), row = { id: uid(), day, kind: x.kind, note: x.kind === 'spent' || x.kind === 'other' ? x.title : '', ...(x.points != null ? { points: x.points, unit: x.unit } : { amount: x.cur === 'PHP' ? Math.round((x.amount / rate()) * 100) / 100 : x.amount }), ...(x.cur === 'PHP' && { php: x.amount }), ...(x.cat && { cat: x.cat }) }; S.update(key, [], (l) => { l.push(row); }); undo.push(() => S.update(key, [], (l) => { l.find((y) => y.id === row.id).del = true; })); }
+    else if (x.type === 'pickup') dayField(x.date, 'pickup', P.toHM(x.s));
+    else if (x.type === 'wake') { const id = uid(); let was = null; editDay(x.date, (d) => { const l = ownBlocks(d, x.date), b = l.find((y) => y.id === 'wake' && !y.del); if (b) { was = { t: b.t, e: b.e }; b.t = P.toHM(x.s); b.e = P.toHM(x.s + 5); } else l.push({ id, title: 'Wake up', kind: 'self', alarm: 'wake', t: P.toHM(x.s), e: P.toHM(x.s + 5) }); }); undo.push(() => editDay(x.date, (d) => { const b = d.blocks.find((y) => y.id === (was ? 'wake' : id)); if (was) Object.assign(b, was); else b.del = true; })); }
+    else if (x.type === 'off') { const was = Object.fromEntries(x.blocks.map((id) => [id, dayDoc(x.date).status?.[id] ?? null])); editDay(x.date, (d) => { d.status = { ...d.status, ...Object.fromEntries(x.blocks.map((id) => [id, { s: 'skip', at: null }])) }; }); undo.push(() => editDay(x.date, (d) => { d.status = { ...d.status, ...was }; })); }
+    else if (x.type === 'finish') { finishTask(x.id); undo.push(async () => { await setTasks([x.id], 'pending'); loadTables(); }); }
+  }
+  const said = [dayDoc(day)[mode === 'close' ? 'checkin' : 'start']?.text, text].filter(Boolean).join('\n');
+  if (mode === 'close') { dayField(day, 'checkin', { energy, win: win || '', miss: miss || '', text: said }); const was = dayDoc(day).status?.checkin ?? null; editDay(day, (d) => { d.status = { ...d.status, checkin: { s: 'done', at: day === n.day ? n.min : null } }; }); undo.push(() => editDay(day, (d) => { d.status = { ...d.status, checkin: was }; })); }
+  else dayField(day, 'start', { energy, focus: focus || '', text: said, at: n.min });
+  lastChange = { day, word: 'Undo that whole update', undo: () => { for (const f of undo.reverse()) f(); lastChange = null; render(); toast('Taken back'); } };
 }
 
 function dayChips(days) {
@@ -388,9 +487,11 @@ function today() {
       h('button', { type: 'button', onclick: () => (b.ask ? answer(day, b) : blockSheet(day, b, f.type)) }, h('strong', {}, b.title), h('span', { cls: 'tag num' }, [span(b.end - b.start), extra, word].filter(Boolean).join(' · '))));
   }));
 
+  /* Up past midnight: yesterday is the day to close. */
+  const before = dayDoc(P.addDays(day, -1)), lateNight = isToday && n.min < 240 && !before.checkin && Boolean(before.start || before.did?.length || Object.values(before.status || {}).some(Boolean));
   const due = careDue().filter((c) => c.left !== null && c.left <= 2), reach = peopleDue().filter((c) => c.left !== null && c.left <= 0), pay = payDue();
   return h('div', { cls: 'split' },
-    h('div', { cls: 'cols' }, head, isToday && n.min >= 1140 && closePart(day, n.min), card, numbers, isToday && n.min < 1140 && closePart(day, n.min), !isToday && doc.checkin && closePart(day, 0),
+    h('div', { cls: 'cols' }, head, lateNight && closePart(P.addDays(day, -1), 1439), isToday && n.min >= 180 && (n.min < 720 || doc.start) && startPart(day), isToday && n.min >= 1140 && closePart(day, n.min), card, numbers, isToday && !lateNight && n.min < 1140 && closePart(day, n.min), !isToday && doc.checkin && closePart(day, 0),
       isToday && due.length > 0 && fold('dog', `${NAME('dog')} needs, ${due.length}`, h('div', { cls: 'list' }, due.map((c) => careRow(c)))),
       isToday && reach.length > 0 && fold('reach', `People to reach, ${reach.length}`, h('div', { cls: 'list' }, reach.map((c) => careRow(c, c.pid, c.who)))),
       isToday && pay.length > 0 && fold('due', `Money due, ${pay.length}`, h('div', { cls: 'list' }, pay)),
@@ -399,7 +500,7 @@ function today() {
       isToday && patternsPart()),
     h('section', { cls: 'stack' },
       h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, templates()[f.type]?.name || 'Your day'), h('span', { cls: 'soft num' }, sc.of ? `${sc.done} of ${sc.of} kept` : '')),
-      switches, line, h('button', { cls: 'btn', type: 'button', onclick: () => blockSheet(day, null, f.type) }, 'Add something'), day <= n.day && h('button', { cls: 'btn', type: 'button', onclick: () => didSheet(day) }, 'Add what you did'), isToday && h('button', { cls: 'btn', type: 'button', onclick: () => changeSheet(day) }, 'Change of plans'), isToday && lastChange?.day === day && h('button', { cls: 'btn plain', type: 'button', onclick: () => lastChange.undo() }, 'Undo that change')));
+      switches, line, h('button', { cls: 'btn', type: 'button', onclick: () => blockSheet(day, null, f.type) }, 'Add something'), day <= n.day && h('button', { cls: 'btn', type: 'button', onclick: () => didSheet(day) }, 'Add what you did'), isToday && h('button', { cls: 'btn', type: 'button', onclick: () => changeSheet(day) }, 'Change of plans'), isToday && lastChange && h('button', { cls: 'btn plain', type: 'button', onclick: () => lastChange.undo() }, lastChange.word || 'Undo that change')));
 }
 
 function nowCard(day, { block: b, when }, min) {
@@ -422,7 +523,11 @@ function nowCard(day, { block: b, when }, min) {
 let tasks = null, goals = null, tableError = '';
 const NO_NOTES = { items: [] };
 const taskDoc = () => S.get('taskNotes', NO_NOTES);
+const myTasks = () => (taskDoc().mine || []).filter((t) => !t.del && t.status === 'pending');
+const openTasks = () => [...(tasks || []), ...myTasks()].sort((a, b) => b.due_date.localeCompare(a.due_date));
 const setTasks = async (ids, status) => {
+  const own = new Set((taskDoc().mine || []).map((t) => t.id).filter((id) => ids.includes(id)));
+  if (own.size) { S.update('taskNotes', NO_NOTES, (d) => { for (const t of d.mine) if (own.has(t.id)) t.status = status; }); ids = ids.filter((id) => !own.has(id)); if (!ids.length) return true; }
   if (S.state.preview) return true;
   const { data, error } = await S.client.from('tasks').update({ status, completed_at: status === 'done' ? new Date().toISOString() : null }).in('id', ids).select('id');
   return !error && data.length > 0;
@@ -478,11 +583,11 @@ const taskRow = (t) => h('div', { cls: 'row' }, h('span', { cls: 'grow' }, t.tit
   h('button', { cls: 'btn plain', type: 'button', onclick: () => taskNote(t) }, 'Note'), h('button', { cls: 'btn', type: 'button', onclick: async (e) => { const b = e.target; b.disabled = true; if (!await finishTask(t.id)) b.disabled = false; } }, 'Done'));
 function taskList(all) {
   if (!S.state.session && !S.state.preview) return null;
-  if (!tasks) return tableError ? h('p', { cls: 'soft' }, `Tasks did not load: ${tableError}`) : null;
-  const d = nowT().day, now = tasks.filter((t) => t.due_date <= d && t.due_date >= P.addDays(d, -3)), rows = (l) => h('div', { cls: 'list' }, l.map(taskRow));
-  if (!all) return fold('tasks', `Tasks, ${now.length}`, now.length ? [rows(now.slice(0, 5)), tasks.length > Math.min(5, now.length) && h('div', {}, h('button', { cls: 'btn plain', type: 'button', style: 'padding-inline:0', onclick: () => { tab = 'goals'; folds = { ...folds, alltasks: true }; render(); $('fold-alltasks')?.scrollIntoView(); } }, `See all ${tasks.length}`))] : h('p', { cls: 'soft' }, 'Nothing due today.'));
-  const next = tasks.filter((t) => t.due_date > d).reverse(), older = tasks.filter((t) => t.due_date < P.addDays(d, -3)), gone = (taskDoc().cleared || []).filter((x) => !x.back && x.day >= P.addDays(d, -30)).reverse();
-  return fold('alltasks', `Every open task, ${tasks.length}`, [
+  if (!tasks && !myTasks().length) return tableError ? h('p', { cls: 'soft' }, `Tasks did not load: ${tableError}`) : null;
+  const list = openTasks(), d = nowT().day, now = list.filter((t) => t.due_date <= d && t.due_date >= P.addDays(d, -3)), rows = (l) => h('div', { cls: 'list' }, l.map(taskRow));
+  if (!all) return fold('tasks', `Tasks, ${now.length}`, now.length ? [rows(now.slice(0, 5)), list.length > Math.min(5, now.length) && h('div', {}, h('button', { cls: 'btn plain', type: 'button', style: 'padding-inline:0', onclick: () => { tab = 'goals'; folds = { ...folds, alltasks: true }; render(); $('fold-alltasks')?.scrollIntoView(); } }, `See all ${list.length}`))] : h('p', { cls: 'soft' }, 'Nothing due today.'));
+  const next = list.filter((t) => t.due_date > d).reverse(), older = list.filter((t) => t.due_date < P.addDays(d, -3)), gone = (taskDoc().cleared || []).filter((x) => !x.back && x.day >= P.addDays(d, -30)).reverse();
+  return fold('alltasks', `Every open task, ${list.length}`, [
     [['now', 'Due now', now], ['next', 'Coming up', next], ['older', 'Older', older, true]].filter(([, , l]) => l.length).map(([id, name, l, shut]) => fold('task-' + id, `${name}, ${l.length}`, rows(l), { small: true, shut })),
     gone.length > 0 && fold('task-gone', `Cleared by itself, ${gone.length}`, h('div', { cls: 'list' }, gone.map((x) => h('div', { cls: 'row' }, h('span', { cls: 'grow' }, x.title, h('span', { cls: 'soft', style: 'display:block' }, x.why)), h('button', { cls: 'btn', type: 'button', onclick: (e) => { e.target.disabled = true; putBack(x); } }, 'Put back')))), { small: true, shut: true }),
     h('p', { cls: 'soft' }, 'New ones come in every morning. Repeats and anything two weeks late clear by themselves, unless you wrote a note on it.')]);
