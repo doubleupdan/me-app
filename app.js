@@ -8,6 +8,7 @@ import { readUpdate } from './update.js';
 import { addMonth, billCost, billTaken, byDate, dateIn, stillAhead, loanTaken, payState, tidy, slices, splitWeek, bookOf } from './tasks.js';
 import { spending, periodOf, periods, breakdown } from './history.js';
 import { patterns, tips, reasons } from './patterns.js';
+import { tradeDays } from './inbox.js';
 import { web, homeOf, groupsOf, circleNames, links } from './web.js';
 
 /* ---------- small helpers ---------- */
@@ -555,6 +556,14 @@ async function loadTables() {
     }
   } catch (e) { tableError = e.message; }
   render();
+}
+/* The trade coach says he traded: check off Trade, once, unless he already marked it himself. */
+async function loadInbox() {
+  if (document.hidden || (!S.state.session && !S.state.preview)) return;
+  try {
+    const today = nowT().day, rows = S.state.preview ? S.get('demoInbox', []) : await S.readTable('agent_inbox', (q) => q.select('id,from_agent,kind,for_date,traded').gte('for_date', P.addDays(today, -7)));
+    for (const x of tradeDays(rows, { today, blocksOn: (d) => plan(d).blocks, docOn: dayDoc })) editDay(x.day, (d) => { d.told = { ...d.told, [x.id]: true }; if (x.mark) d.status = { ...d.status, [x.block]: { s: 'done', at: null, note: 'Your trade coach saw it' } }; });
+  } catch { /* The next look tries again. */ }
 }
 async function putBack(x) {
   if (!await setTasks([x.id], 'pending')) { toast('That did not save. Check your connection and try again.'); return; }
@@ -1186,8 +1195,8 @@ function boot() {
   render();
   if (!settings()) return;
   if (settings().needsSetup) setupSheet(true);
-  loadTables(); loadBank(); tick(); S.renewPush();
-  if (!ticking) { ticking = true; setInterval(tick, 5000); setInterval(render, 30000); }
+  loadTables(); loadBank(); tick(); S.renewPush(); setTimeout(loadInbox, 15000);
+  if (!ticking) { ticking = true; setInterval(tick, 5000); setInterval(render, 30000); setInterval(loadInbox, 300000); document.addEventListener('visibilitychange', () => setTimeout(loadInbox, 15000)); }
 }
 function openBlock(id) { if (!id || !settings()) return; const d = nowT().day, b = plan(d).blocks.find((x) => x.id === id); if (b && !['done', 'skip', 'start'].includes(b.st?.s)) showAlarm(b, d); }
 
