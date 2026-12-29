@@ -3,6 +3,7 @@
 import { activity, clean, kinds, reads, readDay, tidyTitle, TIME } from './did.js';
 import { readChange } from './change.js';
 import { fixWords, GOAL, keepLast, partAt, timeItem } from './times.js';
+import { callNames, readStory } from './story.js';
 import { addDays, weekday, weekOf } from './plan.js';
 
 const WEEK = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'], MON = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
@@ -106,6 +107,21 @@ const sayTime = (m) => `${Math.floor((m % 1440) / 60) % 12 || 12}:${p2(m % 60)} 
 const shorten = (t) => { let x = t.replace(/^(?:[\s,.;-]|\b(?:and|then|so|also|a|an|the|my|to)\b(?= ))+/g, '').trim(); if (x.length > 150) x = x.slice(0, 150).replace(/ \S*$/, ''); return x; };
 const REASON = [['Tired or needed rest', /\b(?:too tired|was tired|so tired|overslept|needed (?:rest|sleep))\b/], ['Family needed me', /\b(?:family|mom|dad|brother) needed\b/], ['Ran out of time', /\b(?:ran out of time|no time|not enough time)\b/], ['Did not feel like it', /\bdidn't feel like\b/], ['Something came up', /\bsomething came up\b/], ['Changed my mind', /\bchanged my mind\b/], ['Kept working on something else', /\bdidn't (?:\w+ )?(?:drive|lift|lyft|trade)\b.*\bbecause i(?: was|'ve been|'m| am)? (?:still )?(?:been )?(?:coding|working|building)\b/]];
 
+/* "My brother works every day this week but he is off on January 1st": each day it names, or nothing. */
+export function broDays(raw, { day, names = {} }) {
+  const bro = names.bro?.toLowerCase(), out = new Map(), off = []; let him = false; if (!bro || /\?/.test(raw)) return [];
+  for (const t of callNames(clean(raw.replace(/\b(\d+)(?:st|nd|rd|th)\b/gi, '$1')), names).split(/[.;!]| , |\b(?:but|and|so|then|because|except|though)\b/)) {
+    if (!t.trim()) continue;
+    if (t.includes(bro)) him = true; else if (!/\b(?:he|she|they)(?:'s|'re)?\b/.test(t) && !/^\s*(?:is )?(?:off|works)\b/.test(t)) { him = false; continue; }
+    if (!him) continue;
+    const every = t.match(/\b(?:works?|working)\b.*\bevery(?: single)? ?day (this|next) week\b/);
+    if (every && !NOT.test(t)) { const from = every[1] === 'next' ? addDays(weekOf(day), 7) : day; for (let d = from; d <= addDays(weekOf(from), 6); d = addDays(d, 1)) out.set(d, true); continue; }
+    const no = /\b(?:(?:is|'s|has(?: the day)?) off|off (?:on|for)|(?:doesn't|does not|isn't|is not|not) work(?:ing)?)\b/.test(t), w = no && when(t, day); if (w && w.date.length === 10) off.push(w.date);
+  }
+  for (const d of off) out.set(d, false);
+  return [...out].sort().map(([date, on]) => ({ type: 'bro', date, on, title: names.bro }));
+}
+
 /* mode is 'close' (the end of `day`) or 'start' (the beginning of it).
    Gives back { items, energy, guess, win, miss }. Whatever it could not place becomes a note, so nothing he said is lost. */
 export function readUpdate(raw, { day, min, mode = 'close', names = {}, blocks = [], did = [], blocksOn = () => [], tasks = [], bills = [], owed = [], funds = [], limits = [], milestones = [], projects = [] }) {
@@ -119,8 +135,11 @@ export function readUpdate(raw, { day, min, mode = 'close', names = {}, blocks =
     const job = /\b(?:finished|done|completed|launched|wrapped up)\b/.test(t) && match(t, projects.filter((x) => x.status !== 'done'), true); if (job) { add({ type: 'project', id: job.id, title: job.title }); return true; }
     return false;
   };
+  const shifts = broDays(raw, { day, names }); items.push(...shifts);
+  /* A day told in order is written down first; the rest is sorted as usual. */
+  const story = readStory(raw, { min, names, blocks, did }); if (story) items.push(...story.items);
   /* "wake up at 5 and drive" is an alarm and something to do. */
-  const all = pieces(prepare(raw), names).flatMap((t) => { const m = /\bwake\b/.test(t) && t.match(new RegExp(`^(.*?\\bwake\\b.*?)(?:,| and| then)+ (?=(?:${VERB})\\b)(.+)$`)); return m ? [m[1], `${t.match(new RegExp(`\\b${DAY}\\b`))?.[0] || 'tomorrow'} i need to ${m[2]}`] : [t]; }).map((t) => (names.dog ? t.replace(/\b(take|took|walk|walked|let) her out\b/g, `$1 ${names.dog.toLowerCase()} out`) : t));
+  const all = pieces(prepare(story ? story.rest : raw), names).flatMap((t) => { const m = /\bwake\b/.test(t) && t.match(new RegExp(`^(.*?\\bwake\\b.*?)(?:,| and| then)+ (?=(?:${VERB})\\b)(.+)$`)); return m ? [m[1], `${t.match(new RegExp(`\\b${DAY}\\b`))?.[0] || 'tomorrow'} i need to ${m[2]}`] : [t]; }).map((t) => (names.dog ? t.replace(/\b(take|took|walk|walked|let) her out\b/g, `$1 ${names.dog.toLowerCase()} out`) : t));
   let broDay = '', ahead = '', topic = '';
   const chat = (t) => { const x = say(t.replace(/\bhedg(?:y|ier)\b/g, 'maybe').replace(/\s+/g, ' ')); if (x.split(' ').length > 2 && !FILLER.test(t) && !out.talk.includes(x)) out.talk.push(x); };
   const wins = [], misses = [], trade = blocks.find((b) => b.kind === 'trade' && !b.ask);
@@ -170,6 +189,7 @@ export function readUpdate(raw, { day, min, mode = 'close', names = {}, blocks =
       if (!NOT.test(t) && !/\bdidn't\b/.test(t) && finish(t)) { wins.push(say(t)); continue; }
     }
     /* His brother's days. */
+    if (shifts.length && /\b(?:works?|working) every(?: single)? ?day\b/.test(t)) continue;
     const bro = bro0 && new RegExp(`\\b${bro0}\\b`).test(t) && t.match(/\b(is off|doesn't work|does not work|isn't working|not working|has (?:the day )?off|works|is working|has to work|working)\b/);
     if (bro && (later || mode === 'start')) { add({ type: 'bro', date: later ? w.date : day, on: !/off|n't|not/.test(bro[1]), title: names.bro }); broDay = later ? w.date : day; continue; }
     const ride = bro0 && t.match(new RegExp(`\\bpick (?:him|${bro0}) up\\b.*?\\bat ${TIME}`)); if (ride && need) { add({ type: 'pickup', date: later ? w.date : broDay || day, s: clockAt(ride[1], 'evening'), title: `Pick ${names.bro} up` }); continue; }

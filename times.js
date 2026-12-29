@@ -9,7 +9,7 @@ export const fixWords = (raw) => raw.replace(/[’‘]/g, "'").replace(/\bnot co
   /* "7:15 7:20" is him correcting himself: the second one counts. */
   .replace(/\b\d{1,2}:\d\d(?: ?[ap]m)?,? (?:or )?(?=\d{1,2}:\d\d\b)/gi, '');
 
-const NO = /\b(?:didn't|did not|never|haven't|not|won't|tomorrow|yesterday|should|wish|want|wanted|remind|need|have to)\b/;
+const NO = /\b(?:no (?:more )?(?:trad|driv|cod)ing|didn't|did not|never|haven't|not|won't|tomorrow|yesterday|should|wish|want|wanted|remind|need|have to)\b/;
 const UP = /\b(?:woke(?: (?:myself|back))? up|woke|got (?:myself |my ass )?(?:up|out of bed)|been up since|(?:was|been) awake)\b/;
 const BEGAN = /\b(?:started|start|starting|began|begin|beginning|got on the road|hit the road|been \w+ since|went (?:out )?(?:to )?(?:drive|driving))\b/;
 const NOW = /\b(?:about to|just started|starting|heading out|headed out|on my way out|(?:i'm|i am) (?:now |just )?(?:driving|coding|trading)(?: lyft)? (?:right )?now)\b/;
@@ -52,7 +52,7 @@ export const keepLast = (items) => items.filter((x, i) => x.type !== 'time' || !
 export function setTime(doc, blocks, x, now) {
   const b = blocks.find((y) => y.id === x.block), old = doc.status?.[x.block]; if (!b) return;
   if (x.how !== 'up' && x.s > now) { const row = doc.blocks.find((y) => y.id === x.block); const hm = (n) => `${String(Math.floor((n % 1440) / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`; const e = x.e ?? endFor(b, x.s); row.t = hm(x.s); row.e = hm(e); if (old?.s === 'snooze' || old?.s === 'start') doc.status[x.block] = null; return; }
-  doc.status = { ...doc.status, [x.block]: old?.s === 'done' ? { ...old, from: x.s } : x.how === 'up' ? { s: 'done', at: x.s, from: x.s } : { s: 'start', at: x.s, from: x.s } };
+  doc.status = { ...doc.status, [x.block]: old?.s === 'done' ? { ...old, from: x.s, ...(x.note && { note: x.note }) } : x.how === 'up' ? { s: 'done', at: x.s, from: x.s, ...(x.note && { note: x.note }) } : { s: 'start', at: x.s, from: x.s } };
 }
 /* When a part of the plan really began, or null when nobody said. */
 export const beganAt = (b) => b.st?.from ?? (b.st?.s === 'start' || (b.st?.s === 'done' && b.id === 'wake') ? b.st.at ?? null : null);

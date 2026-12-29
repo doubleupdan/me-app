@@ -2,6 +2,7 @@
    I have to take her out again" into a list of changes he checks before anything is saved. Pure functions. */
 import { activity, clean, kinds, reads, readDay, tidyTitle, TIME } from './did.js';
 import { endFor, fixWords, GOAL, keepLast, partAt, restOf, timeItem } from './times.js';
+import { readStory, untilItem } from './story.js';
 const NOT = /\b(?:didn't|did not|never|haven't|have not|hasn't|couldn't|wasn't|not|skipped|no)\b/, ON = /\b(?:still|been|whole time|entire time|all day|right now|currently)\b/;
 const NEXT = /\b(?:have to|has to|had to|need to|needs to|got to|gotta|going to|gonna|should|will|i'll)\b (.+)/, MY = '(?:i|she|he|we|they|fed|walked|took|did|didn\'t|called|let|went|still|now)';
 const PAST = /\b(?:did|walked|took|went|called|fed|let|drove|traded|napped|slept|coded|ate|worked|talked|been|had)\b/, MISC = /\bi (?:actually |just |also )*(?:went|cleaned|cooked|shopped|visited|fixed|bought|washed|finished|did (?:the|my))\b/;
@@ -16,10 +17,11 @@ function apart(t, list) {
 const BED = /\b(?:go(?:ing)?|head(?:ing)?|get(?:ting)?) (?:back )?(?:to|in) (?:bed|sleep)\b/, DO = /^(?:take|walk|call|go|eat|feed|code|trade|drive|let|get)\b/;
 const timeOf = (s) => { const h = Math.floor((s % 1440) / 60); return `${h % 12 || 12}:${String(s % 60).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
 export function clauses(text, list = kinds()) {
-  return clean(text).split(new RegExp(`[.;!]| , |\\b(?:but|because|cause|though|so|and then|then)\\b|\\band(?= (?:(?:also|now) )?${MY}\\b| (?:at|then|go|call|trade|code|drive|started|woke) )`)).flatMap((t) => apart(t, list)).map((t) => t.replace(/^[\s,]+|[\s,]+$/g, '')).filter(Boolean);
+  return clean(text).split(new RegExp(`[.;!]| , |\\b(?:but|because|cause|though|so|and then|then)\\b|\\band(?= (?:(?:also|now) )?${MY}\\b| (?:at|then|go|call|trade|code|drive|started|woke) )`)).flatMap((t) => t.split(/ (?=no (?:more )?(?:trading|driving|coding)\b)/)).flatMap((t) => apart(t, list)).map((t) => t.replace(/^[\s,]+|[\s,]+$/g, '')).filter(Boolean);
 }
 /* Returns { items, left }. `left` holds the parts that were not understood, so he can see them. */
 export function readChange(text, { min, names = {}, blocks = [], did = [] }) {
+  const story = readStory(text, { min, names, blocks, did }); if (story) { const more = story.rest ? readChange(story.rest, { min, names, blocks, did }) : { items: [], left: [] }, had = (x) => story.items.some((y) => (y.block && y.block === x.block) || (x.type === 'did' && x.guess)); return { items: keepLast([...story.items, ...more.items.filter((x) => !had(x))]), left: more.left, story: true }; }
   const list = kinds(names), items = [], left = [], notes = [], dog = names.dog || 'the dog';
   const past = (kind) => blocks.filter((b) => b.kind === kind && !b.ask && b.start <= min), has = (type, kind) => items.find((x) => x.type === type && x.kind === kind);
   let last = '', out = false, ahead = null;
@@ -32,6 +34,7 @@ export function readChange(text, { min, names = {}, blocks = [], did = [] }) {
   const queue = clauses(fixWords(text), list);
   while (queue.length) {
     const t = queue.shift();
+    const until = untilItem(t, { min, names, blocks, list }); if (until) { items.push(...until); continue; }
     const timed0 = timeItem(t, { min, names, blocks, list }); if (timed0) { items.push(timed0); last = timed0.kind; const rest = restOf(t); if (rest) queue.unshift(...clauses(rest, list)); continue; }
     if (GOAL.test(t) || (NEXT.test(t) && /\b(?:tomorrow|next (?:week|month|time)|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/.test(t))) { left.push(t); continue; }
     /* Another animal, not his dog. */

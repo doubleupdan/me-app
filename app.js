@@ -5,7 +5,7 @@ import * as V from './voice.js';
 import * as B from './bank.js';
 import { didOn, readDay, record, settle, stopOpen, unsettle } from './did.js';
 import { readChange } from './change.js';
-import { readUpdate } from './update.js';
+import { broDays, readUpdate } from './update.js';
 import { addMonth, billCost, billTaken, byDate, dateIn, stillAhead, loanTaken, payState, tidy, slices, splitWeek, bookOf } from './tasks.js';
 import { spending, periodOf, periods, breakdown } from './history.js';
 import { patterns, tips, reasons } from './patterns.js';
@@ -194,6 +194,18 @@ function didSheet(day, x) {
 /* Reads a message for things he did. Returns the answer and how to take it back, or null when it is a message for Maghbu. */
 function noteDay(text) {
   const n = nowT(), got = readDay(text, { min: n.min, names: settings().names }), on = (day) => (day === n.day ? 'today' : day === P.addDays(n.day, -1) ? 'yesterday' : dateText(day));
+  const shifts = broDays(text, { day: n.day, names: settings().names });
+  if (shifts.length) {
+    const was = shifts.map((x) => [x.date, dayDoc(x.date).bro ?? null]); for (const x of shifts) editDay(x.date, (d) => { d.bro = x.on; });
+    const more = noteOwn(text, n, on); return { reply: `Updated ${NAME('bro')}’s days:\n${shifts.map((x) => `${dateText(x.date, { weekday: 'long', month: 'short', day: 'numeric' })}, ${x.on ? 'works' : 'off'}`).join('\n')}${more ? `\n${more.reply}` : ''}`, undo: () => { more?.undo?.(); for (const [d, v] of was) editDay(d, (y) => { y.bro = v; }); } };
+  }
+  return noteOwn(text, n, on, got);
+}
+const toldLine = (x) => (x.type === 'did' ? `${x.title}, ${didTime(x)}` : x.type === 'time' ? (x.how === 'up' ? `Woke up, ${clock(x.s)}` : x.how === 'start' ? `${x.title}, started ${clock(x.s)}` : `${x.title}, moved to ${clock(x.s)}`) : x.type === 'skip' ? `${x.title}, didn’t do` : x.type === 'add' ? `${x.title}, added at ${clock(x.s)}` : `${x.title}, done`);
+function noteOwn(text, n, on, got = readDay(text, { min: n.min, names: settings().names })) {
+  /* A whole stretch of the day told at once: all of it is saved, and the answer lists every line. */
+  const whole = readChange(text, { min: n.min, names: settings().names, blocks: plan(n.day).blocks, did: didOn(dayDoc(n.day)) });
+  if (whole.story) { const put = whole.items.filter((x) => x.type !== 'keep'), left = whole.left.filter((x) => x.split(' ').length > 3); if (put.length) { applyChange(n.day, put, { text }); const back = lastChange.undo; return { reply: `Updated your day:\n${put.map((x) => toldLine(x) + (x.note ? `. ${x.note}` : '')).join('\n')}${left.length ? `\nNot saved: ${left.join('; ')}` : ''}`, undo: () => back(true) }; } }
   /* Times for what is already in the plan move it, the same as in Change of plans. */
   const told = /\?/.test(text) ? [] : readChange(text, { min: n.min, names: settings().names, blocks: plan(n.day).blocks, did: didOn(dayDoc(n.day)) }).items, times = told.filter((x) => x.type === 'time');
   if (times.length) { applyChange(n.day, told.filter((x) => x.type === 'time' || (x.type === 'did' && !x.guess)), { text }); const back = lastChange.undo; return { reply: `Updated your day:\n${times.map((x) => `${x.title}, ${clock(x.s)}`).join('\n')}`, undo: () => back(true) }; }
