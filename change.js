@@ -1,6 +1,7 @@
 /* Change of plans. Turns "didn't even drive, still been coding, walked the dog and she's been fed,
    I have to take her out again" into a list of changes he checks before anything is saved. Pure functions. */
 import { activity, clean, kinds, reads, readDay, tidyTitle, TIME } from './did.js';
+import { endFor, fixWords, GOAL, keepLast, partAt, restOf, timeItem } from './times.js';
 const NOT = /\b(?:didn't|did not|never|haven't|have not|hasn't|couldn't|wasn't|not|skipped|no)\b/, ON = /\b(?:still|been|whole time|entire time|all day|right now|currently)\b/;
 const NEXT = /\b(?:have to|has to|had to|need to|needs to|got to|gotta|going to|gonna|should|will|i'll)\b (.+)/, MY = '(?:i|she|he|we|they|fed|walked|took|did|didn\'t|called|let|went|still|now)';
 const PAST = /\b(?:did|walked|took|went|called|fed|let|drove|traded|napped|slept|coded|ate|worked|talked|been|had)\b/, MISC = /\bi (?:actually |just |also )*(?:went|cleaned|cooked|shopped|visited|fixed|bought|washed|finished|did (?:the|my))\b/;
@@ -15,7 +16,7 @@ function apart(t, list) {
 const BED = /\b(?:go(?:ing)?|head(?:ing)?|get(?:ting)?) (?:back )?(?:to|in) (?:bed|sleep)\b/, DO = /^(?:take|walk|call|go|eat|feed|code|trade|drive|let|get)\b/;
 const timeOf = (s) => { const h = Math.floor((s % 1440) / 60); return `${h % 12 || 12}:${String(s % 60).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
 export function clauses(text, list = kinds()) {
-  return clean(text).split(new RegExp(`[.;!]| , |\\b(?:but|because|cause|though|so|and then|then)\\b|\\band(?= (?:(?:also|now) )?${MY}\\b| (?:at|then|go) )`)).flatMap((t) => apart(t, list)).map((t) => t.replace(/^[\s,]+|[\s,]+$/g, '')).filter(Boolean);
+  return clean(text).split(new RegExp(`[.;!]| , |\\b(?:but|because|cause|though|so|and then|then)\\b|\\band(?= (?:(?:also|now) )?${MY}\\b| (?:at|then|go|call|trade|code|drive|started|woke) )`)).flatMap((t) => apart(t, list)).map((t) => t.replace(/^[\s,]+|[\s,]+$/g, '')).filter(Boolean);
 }
 /* Returns { items, left }. `left` holds the parts that were not understood, so he can see them. */
 export function readChange(text, { min, names = {}, blocks = [], did = [] }) {
@@ -27,7 +28,14 @@ export function readChange(text, { min, names = {}, blocks = [], did = [] }) {
     const near = blocks.filter((b) => b.kind === kind && !b.ask && b.start <= min + 60), b = near.filter((x) => !x.st || x.st.s === 'start' || x.st.s === 'snooze').filter((x) => x.end >= min - 180).pop() || near.filter((x) => x.st?.s !== 'skip').pop();
     items.push(b ? { type: 'done', kind, block: b.id, title: b.title } : { type: 'did', kind, title, s: Math.max(0, min - 30), e: min, guess: true });
   };
-  for (const t of clauses(text, list)) {
+  const others = new RegExp(`\\bfed (?!(?:her|him|them|and|but|so|then|the dog|my dog|${(names.dog || 'the dog').toLowerCase()})\\b)(?:my |the )?[a-z]+`);
+  const queue = clauses(fixWords(text), list);
+  while (queue.length) {
+    const t = queue.shift();
+    const timed0 = timeItem(t, { min, names, blocks, list }); if (timed0) { items.push(timed0); last = timed0.kind; const rest = restOf(t); if (rest) queue.unshift(...clauses(rest, list)); continue; }
+    if (GOAL.test(t) || (NEXT.test(t) && /\b(?:tomorrow|next (?:week|month|time)|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/.test(t))) { left.push(t); continue; }
+    /* Another animal, not his dog. */
+    const fed = t.match(others); if (fed) { items.push({ type: 'did', back: 0, kind: 'self', title: tidyTitle(fed[0]), s: Math.max(0, min - 30), e: min, guess: true }); continue; }
     const hit = list.find((k) => k.re.test(t)), body = /\b(?:poop|pooped|pee|peed|fed|feed)\b/.test(t), her = /\b(?:she|she's|he|he's|her|him)\b/.test(t);
     const isDog = body || hit?.kind === 'dog' || (her && last === 'dog' && !hit), kind = isDog ? 'dog' : hit?.kind;
     if (/\b(?:closed out|close out|i said|i put|i want to|i wanted|i'd want)\b/.test(t) || /\?/.test(t)) { left.push(t); continue; }
@@ -41,6 +49,7 @@ export function readChange(text, { min, names = {}, blocks = [], did = [] }) {
     }
     if (next && !NOT.test(t.slice(0, next.index)) && (kind || tidyTitle(next[1]))) {
       const at = t.match(new RegExp(`\\b(?:at|around|by) ${TIME}`)), later = at && reads(at[1]).find((x) => x >= min), s = later ?? ahead ?? Math.ceil((min + 20) / 15) * 15, again = /\bagain\b/.test(t);
+      const move = later != null && !again && !isDog && kind && partAt(blocks.filter((b) => !b.st || b.st.s === 'snooze'), kind, later); if (move) { items.push({ type: 'time', how: 'shift', block: move.id, kind, title: move.title, s: later, was: move.start }); last = kind; ahead = endFor(move, later); continue; }
       const what = next[1].replace(new RegExp(`\\b(?:at|around|by) ${TIME}`), '').replace(/\b(?:later|soon|again|in a bit)\b/g, '').trim();
       items.push({ type: 'add', kind: kind || 'self', title: isDog && /\b(?:out|walk)\b/.test(what) ? `Take ${dog} out${again ? ' again' : ''}` : kind && !isDog ? activity(what, list, names).title : tidyTitle(what), s, e: s + (isDog ? 15 : 30) }); ahead = s + (isDog ? 15 : 30);
       if (kind) last = kind; continue;
@@ -75,5 +84,5 @@ export function readChange(text, { min, names = {}, blocks = [], did = [] }) {
     const x = has('done', 'dog') || items.find((y) => y.type === 'did' && y.kind === 'dog'), said = [...(out ? ['walked'] : []), ...new Set(notes)].join(', ');
     if (x) x.note = said[0].toUpperCase() + said.slice(1);
   }
-  return { items, left };
+  return { items: keepLast(items).filter((x) => !(x.type === 'add' && items.some((y) => y.type === 'time' && y.kind === x.kind && /^(?:start|lyft$|trade$|code$)/i.test(x.title)))), left };
 }

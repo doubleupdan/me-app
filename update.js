@@ -2,6 +2,7 @@
    dates, goals, money, and how the day felt. He checks the result before anything is saved. Pure functions. */
 import { activity, clean, kinds, reads, readDay, tidyTitle, TIME } from './did.js';
 import { readChange } from './change.js';
+import { fixWords, GOAL, keepLast, partAt, timeItem } from './times.js';
 import { addDays, weekday, weekOf } from './plan.js';
 
 const WEEK = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'], MON = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
@@ -10,7 +11,7 @@ const DAY = `(?:tomorrow|next week|next month|this weekend|(?:on |next |this )?(
 const NEED = /\b(?:(?:really |still |also |just )*(?:need|needs|have|has|got|want|wants|going|plan|planning|hope|hoping|remember|would like|supposed|about)(?: to)|gotta|gonna|wanna|will|i'll|we'll|must|should(?! have|'ve)|might as well|(?:wants|needs|told|asked) me to|remind me(?: to)?|don't (?:let me )?forget(?: to)?)\b/;
 const FIRM = /\b(?:(?:need|needs|have|has|got|supposed)(?: to)|gotta|must|might as well|remind me|don't (?:let me )?forget|(?:wants|needs|told|asked) me to)\b/;
 /* Talking, not planning: said with a maybe, or about something that is not a job to do. */
-const IDLE = /^(?:be|say|think|see|know|admit|end|feel|lose|waste|it|that|this|i|we|you|he|she|they|there|not|do (?:that|this|it|all that)|have (?:that|this|it)|get (?:that|this|it|all (?:that|this)|some extra money))\b/;
+const IDLE = /^(?:(?:try to )?(?:hit|reach|make) (?:our|my|the) (?:daily |lyft )?goal|be|say|think|see|know|admit|end|feel|lose|waste|it|that|this|i|we|you|he|she|they|there|not|do (?:that|this|it|all that)|have (?:that|this|it)|get (?:that|this|it|all (?:that|this)|some extra money))\b/;
 const VERB = 'knock|give|transfer|return|renew|sell|put|run|feed|help|review|research|figure|contact|reply|design|print|pack|grab|stop|learn|watch|save|prepare|change|replace|install|test|stream|deposit|register|charge|refill|call|go|take|pay|buy|get|pick|finish|work|send|email|text|message|clean|cook|walk|check|make|start|sign|schedule|book|order|fix|wash|do|drop|record|post|file|apply|cancel|talk|ask|look|set|study|read|upload|trade|drive|code|submit|build|update|write|visit|meet|open|close|move|bring|wake';
 const NOT = /\b(?:not|don't|won't|isn't|no|doesn't|ain't)\b/, BED = /\b(?:to|in) (?:bed|sleep)\b/;
 const DONE = /\b(?:paid|finished|done|completed|handled|submitted|signed|fixed|resolved|cancelled|canceled|sent|called|emailed|booked|ordered|took care|turned in|knocked out|wrapped up|launched)\b/;
@@ -66,12 +67,10 @@ function times(t, kind, min) {
 
 /* ---------- pulling the talk apart ---------- */
 function prepare(raw) {
-  return raw.replace(/[’‘]/g, "'").replace(/\b(?:cuz|'cause|coz)\b/gi, 'because').replace(/\b(?:fucking|freaking|damn|fuck)\b/gi, ' ')
-    /* Words his phone or browser mixes up. */
-    .replace(/\bnot coat\b/gi, ' ').replace(/\bcoat(?:ed)? it\b|\bcoated\b/gi, 'coded').replace(/\bcoating\b/gi, 'coding').replace(/\blifting\b(?! (?:weights|it|the))/gi, 'driving Lyft').replace(/\blifted\b(?! (?:weights|it|the))/gi, 'drove Lyft').replace(/\b(to|didn't|not|will|i|can|gonna|go|don't) lift\b(?! (?:weights|it|the|up|him|her))/gi, '$1 drive Lyft')
+  return fixWords(raw).replace(/\b(?:cuz|'cause|coz)\b/gi, 'because').replace(/\b(?:fucking|freaking|damn|fuck)\b/gi, ' ')
     .replace(/\b(up|again|now|today|then|coded|smoked|ate) walk (the dog|my dog)\b/gi, '$1 , i walked $2')
     /* Filler, and the words that make something a maybe. */
-    .replace(/\b(?:what do you call it|we call it|you know what i mean|you know|it is what it is|i mean|(?:and|or) (?:stuff|things|something|whatever)(?: like that)?|as of right now|obviously|besides(?: from)? that|yeah|at least|i don't know why|for sure)\b/gi, ' ')
+    .replace(/\b(?:no exceptions|what do you call it|we call it|you know what i mean|you know|it is what it is|i mean|(?:and|or) (?:stuff|things|something|whatever)(?: like that)?|as of right now|obviously|besides(?: from)? that|yeah|at least|i don't know why|for sure)\b/gi, ' ')
     
     .replace(/\bgo and (?=(?:talk|get|see|buy|pick|look|check|ask|grab|send|pay|do|find)\b)/gi, '').replace(/ like (?=(?:all|the|some) )/gi, ' including ')
     .replace(/\b(?:end up|if i can|if we can|we'll see|hopefully)\b/gi, 'hedgier').replace(/\band (\$?\d+(?:\.\d+)?(?: dollars| bucks| pesos)?) on\b/gi, 'and spent $1 on').replace(/\b(?:maybe|probably|perhaps|might(?! as well))\b/gi, 'hedgy').replace(/\s+/g, ' ').replace(/(\d),(?=\d{3}\b)/g, '$1').replace(/\b([ap])\.\s?m\b\.?/gi, '$1m')
@@ -142,6 +141,8 @@ export function readUpdate(raw, { day, min, mode = 'close', names = {}, blocks =
     const miss = t.match(/^(?:i think |i'd say )?(?:my |the |one |today's |for my )(?:biggest |one |big )?(?:miss|low point|worst part|setback)\b(?: (?:today|of the day|for today|for the day))? ?(?:was|is|would be|being|has to be)?(?: that)? (.+)/) || t.match(/^(what (?:got|gets) in the way .+)/);
     if (miss) { out.miss = missSaid ? `${out.miss}. ${say(miss[1])}` : say(miss[1]); missSaid = true; if (/\bdidn't\b/.test(miss[1])) rest.push(miss[1]); continue; }
 
+    const timed = timeItem(t, { min, names, blocks, list }); if (timed) { items.push(timed); continue; }
+    if (GOAL.test(t) && NEED.test(t)) { chat(t); continue; }
     const main = t.match(/^(?:my |the )?(?:main|most important|number one|biggest) (?:thing|focus|priority|goal)\b(?: (?:for )?today)?(?: is| will be|'s)?(?: to\b)? (.+)/) || (mode === 'start' && t.match(/\bfocus(?:ing)? (?:today )?(?:is |on )+(.+)/)); if (main && mode === 'start') { out.focus = say(main[1]); continue; }
 
     /* Good and bad things said in passing. */
@@ -207,9 +208,11 @@ export function readUpdate(raw, { day, min, mode = 'close', names = {}, blocks =
       if (need && !wasGoal && (IDLE.test(body) || (!FIRM.test(t) && !dreamy.test(t) && !new RegExp(`^(?:${VERB})\\b`).test(body)))) { chat(part); continue; }
       if (limit != null) { add({ type: 'task', title: `${title.split(/ (?:before|by)\b/)[0]}, by ${sayTime(limit)}`, date: on && on.length === 10 ? on : day }); continue; }
       if (on && on.length === 10 && at) { add({ type: 'plan', title: kind && !NEED.test(t) ? activity(body, list, names).title : title, kind: kind || 'self', date: on, s: at.s, e: at.e }); continue; }
+      /* A new time for something already in today's plan moves it. */
+      const mineAt = today && at && ['lyft', 'trade', 'code', 'love'].includes(kind) && partAt(blocks.filter((b) => !b.st || b.st.s === 'snooze'), kind, at.s); if (mineAt) { add({ type: 'time', how: 'shift', block: mineAt.id, kind, title: mineAt.title, s: at.s, was: mineAt.start, ...(new RegExp(`${TIME} ?(?:to|until|till|-) ?${TIME}`).test(part) && { e: at.e }) }); continue; }
       if (today && at) { add({ type: 'plan', title, kind: kind || 'self', date: day, s: at.s, e: at.e }); continue; }
       /* His usual parts of the day are already in the plan. */
-      if (/^(?:(?:go )?(?:drive|trade|code|lyft|drive lyft|do lyft)|get up)$/i.test(title) && (/^get up/i.test(title) || blocksOn(on || soon).some((b) => b.kind === kind))) continue;
+      if (/^(?:(?:go |start )?(?:drive|driving|trade|trading|code|coding|lyft|drive lyft|driving lyft|do lyft)|get up)$/i.test(title) && (/^get up/i.test(title) || blocksOn(on || soon).some((b) => b.kind === kind))) continue;
       const far = on && (on.length < 10 || on > addDays(day, 14)), dream = wasGoal || (/\b(?:want|wanna|hope|hoping|would like)\b/.test(t) && (!on || far));
       add(dream || (far && need && on.length < 10) ? { type: 'goal', title, date: on || '' } : far && !need ? { type: 'date', title, date: on } : now && !on ? { type: 'task', title, date: weekEnd(soon), week: true } : now && /this week/.test(t) ? { type: 'task', title, date: weekEnd(soon), week: true } : { type: 'task', title, date: on && on.length === 10 ? on : soon });
     }
@@ -234,5 +237,5 @@ export function readUpdate(raw, { day, min, mode = 'close', names = {}, blocks =
   if (!out.win) out.win = uniq(wins); if (!out.miss) out.miss = uniq(misses);
   if (/\bskip|keep/.test(items.map((x) => x.type).join(' ')) || misses.length) { const r = REASON.find(([, re]) => re.test(clean(raw))); if (r) out.why = r[0]; else if (out.busy) out.why = 'Kept working on something else'; }
   delete out.busy; out.talk = out.talk.filter((t) => t !== out.win && t !== out.miss && !misses.includes(t) && !wins.includes(t));
-  return { items, ...out };
+  return { items: keepLast(items), ...out };
 }

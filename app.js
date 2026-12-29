@@ -10,6 +10,7 @@ import { addMonth, billCost, billTaken, byDate, dateIn, stillAhead, loanTaken, p
 import { spending, periodOf, periods, breakdown } from './history.js';
 import { patterns, tips, reasons } from './patterns.js';
 import { tradeDays } from './inbox.js';
+import { beganAt, setTime } from './times.js';
 import { web, homeOf, groupsOf, circleNames, links } from './web.js';
 
 /* ---------- small helpers ---------- */
@@ -49,7 +50,8 @@ const ledger = (day) => S.get('money:' + day.slice(0, 7), []).filter((e) => !e.d
 const lastDays = (n, day = nowT().day) => Array.from({ length: n }, (_, i) => P.addDays(day, -i));
 
 function check(day, id, s, extra = {}) {
-  editDay(day, (d) => { d.status = { ...d.status, [id]: { s, at: nowT().min, ...extra } }; });
+  /* When it began is kept, so the day shows the real time and not the planned one. */
+  editDay(day, (d) => { const was = d.status?.[id], from = s === 'start' ? nowT().min : s === 'done' ? was?.from ?? (was?.s === 'start' ? was.at : null) : null; d.status = { ...d.status, [id]: { s, at: nowT().min, ...(from != null && { from }), ...extra } }; });
   A.hush(); $('alarm').hidden = true;
 }
 const answer = (day, b) => { A.hush(); $('alarm').hidden = true; if (b.ask === 'week') weekSheet(day); else pickupSheet(day); };
@@ -192,6 +194,14 @@ function didSheet(day, x) {
 /* Reads a message for things he did. Returns the answer and how to take it back, or null when it is a message for Maghbu. */
 function noteDay(text) {
   const n = nowT(), got = readDay(text, { min: n.min, names: settings().names }), on = (day) => (day === n.day ? 'today' : day === P.addDays(n.day, -1) ? 'yesterday' : dateText(day));
+  /* Times for what is already in the plan move it, the same as in Change of plans. */
+  const told = /\?/.test(text) ? [] : readChange(text, { min: n.min, names: settings().names, blocks: plan(n.day).blocks, did: didOn(dayDoc(n.day)) }).items, times = told.filter((x) => x.type === 'time');
+  if (times.length) { applyChange(n.day, told.filter((x) => x.type === 'time' || (x.type === 'did' && !x.guess)), { text }); const back = lastChange.undo; return { reply: `Updated your day:\n${times.map((x) => `${x.title}, ${clock(x.s)}`).join('\n')}`, undo: () => back(true) }; }
+  if (got.stop && !openDid()) {
+    const b = plan(n.day).blocks.filter((x) => x.st?.s === 'start').pop(); if (!b) return null;
+    const was = structuredClone(b.st); check(n.day, b.id, 'done'); return { reply: `Got it. ${b.title}, ${clock(beganAt(b) ?? b.start)} to ${clock(n.min)}.`, undo: () => editDay(n.day, (d) => { d.status[b.id] = was; }) };
+  }
+  if (told.some((x) => x.type === 'keep') && !told.some((x) => x.type === 'did')) { const x = told.find((y) => y.type === 'keep'); return { reply: `${x.title} is already going, since ${clock(x.s)}.` }; }
   if (got.stop) { const x = endDid(); return x && { reply: `Got it. ${x.title}, ${didTime(x)}.`, undo: () => dropDid(x.day, x.id) }; }
   if (!got.add.length) return null;
   const put = got.add.map((x) => { const day = P.addDays(n.day, -x.back); return { day, ...addDid(day, x) }; });
@@ -240,14 +250,18 @@ function changeSheet(day, text = '') {
   }, 'Next');
   box.focus();
 }
+const TIME_ASK = { up: 'Up at', start: 'Started', shift: 'New time' };
+const timeWord = () => (x) => (x.how === 'up' ? 'When you really got up' : `${x.how === 'start' ? 'Started then' : 'Moves to then'}, instead of ${clock(x.was)}`);
+/* Reads the times he corrected. The end he did not give is worked out when it is saved. */
+const timed = (x, i, v) => { const s = P.toMin(v[`s-${i}`]); return { ...x, s, e: s === x.s ? x.e : undefined }; };
 function checkSheet(day, text, { items, left }) {
-  const word = { skip: 'Didn’t do', done: 'Done', did: 'What you did', add: 'Add to today', keep: 'Already there', stop: 'Finished' };
-  const row = (x, i) => h('div', { cls: 'chg' }, h('label', { cls: 'row' }, h('input', { type: 'checkbox', name: `on-${i}`, checked: true }), h('span', { cls: 'grow' }, h('strong', {}, x.title), h('span', { cls: 'soft', style: 'display:block' }, [word[x.type], x.back ? 'Yesterday' : '', x.note, x.type === 'keep' && `Since ${clock(x.s)}`, x.guess && 'The time is a guess, fix it here'].filter(Boolean).join('. ')))),
-    (x.type === 'did' || x.type === 'add') && h('div', { cls: 'two' }, field('Starts', `s-${i}`, P.toHM(x.s), { type: 'time', required: true }), field(x.type === 'did' ? 'Ended, blank if still going' : 'Ends', `e-${i}`, x.e == null ? '' : P.toHM(x.e), { type: 'time', required: x.type === 'add' })));
+  const word = { time: timeWord(), skip: 'Didn’t do', done: 'Done', did: 'What you did', add: 'Add to today', keep: 'Already there', stop: 'Finished' };
+  const row = (x, i) => h('div', { cls: 'chg' }, h('label', { cls: 'row' }, h('input', { type: 'checkbox', name: `on-${i}`, checked: true }), h('span', { cls: 'grow' }, h('strong', {}, x.title), h('span', { cls: 'soft', style: 'display:block' }, [x.type === 'time' ? word.time(x) : word[x.type], x.back ? 'Yesterday' : '', x.note, x.type === 'keep' && `Since ${clock(x.s)}`, x.guess && 'The time is a guess, fix it here'].filter(Boolean).join('. ')))),
+    x.type === 'time' && field(TIME_ASK[x.how], `s-${i}`, P.toHM(x.s), { type: 'time', required: true }), (x.type === 'did' || x.type === 'add') && h('div', { cls: 'two' }, field('Starts', `s-${i}`, P.toHM(x.s), { type: 'time', required: true }), field(x.type === 'did' ? 'Ended, blank if still going' : 'Ends', `e-${i}`, x.e == null ? '' : P.toHM(x.e), { type: 'time', required: x.type === 'add' })));
   openSheet('Is this right?', [h('p', { cls: 'soft' }, 'Uncheck anything that is wrong.'), h('div', { cls: 'stack' }, items.map(row)), left.length > 0 && h('p', { cls: 'soft' }, `Not used: ${left.join('; ')}.`), items.some((x) => x.type === 'skip') && choose('What got in the way? Only if you want to say', 'why', '', [['', 'Skip this'], ...WHY.map((x) => [x, x])])],
     h('button', { cls: 'btn', type: 'button', onclick: () => changeSheet(day, text) }, 'Back'),
     (v) => {
-      const picked = items.map((x, i) => { if (!v[`on-${i}`]) return null; if (!v[`s-${i}`]) return x; const s = P.toMin(v[`s-${i}`]), e = v[`e-${i}`] ? P.toMin(v[`e-${i}`]) : null; return { ...x, s, e: e == null ? null : e <= s ? e + 1440 : e }; }).filter((x) => x && x.type !== 'keep');
+      const picked = items.map((x, i) => { if (!v[`on-${i}`]) return null; if (!v[`s-${i}`]) return x; if (x.type === 'time') return timed(x, i, v); const s = P.toMin(v[`s-${i}`]), e = v[`e-${i}`] ? P.toMin(v[`e-${i}`]) : null; return { ...x, s, e: e == null ? null : e <= s ? e + 1440 : e }; }).filter((x) => x && x.type !== 'keep');
       if (picked.length) { applyChange(day, picked, { text, why: v.why || '' }); toast('Your day is updated'); } else toast('Nothing changed');
     });
 }
@@ -258,6 +272,12 @@ function applyChange(day, items, { text = '', why = '' } = {}) {
   const before = {}, undo = [], mark = (id, st) => editDay(day, (d) => { if (!(id in before)) before[id] = structuredClone(d.status?.[id] ?? null); d.status = { ...d.status, [id]: st(d.status?.[id]) }; });
   for (const x of items.filter((y) => y.type === 'skip')) mark(x.block, () => ({ s: 'skip', at: null, ...(x.moved && { moved: true }), ...(x.note && { note: x.note }) }));
   for (const x of items.filter((y) => y.type === 'done')) mark(x.block, (o) => ({ ...(o?.s === 'done' ? o : { s: 'done', at: null }), ...(x.note && { note: x.note }) }));
+  for (const x of items.filter((y) => y.type === 'time')) {
+    const p = plan(day), b = p.blocks.find((y) => y.id === x.block); if (!b) continue;
+    const old = structuredClone(dayDoc(day).status?.[x.block] ?? null); let was = null; if (!(x.block in before)) before[x.block] = old;
+    editDay(day, (d) => { d.status ||= {}; const row = ownBlocks(d, day).find((y) => y.id === x.block); if (row) was = { t: row.t, e: row.e }; if (row) setTime(d, p.blocks, x, day === nowT().day ? nowT().min : 1440); });
+    if (was) undo.push(() => editDay(day, (d) => { const row = d.blocks.find((y) => y.id === x.block); if (row) Object.assign(row, was); }));
+  }
   if (items.some((x) => x.type === 'stop')) { const o = endDid(); if (o) undo.push(() => editDay(o.day, (d) => { unsettle(d, o.id); d.did.find((y) => y.id === o.id).e = null; })); }
   /* Finished things first, so the one still going on stays open. */
   for (const x of items.filter((y) => y.type === 'did').sort((a, b) => (a.e == null) - (b.e == null))) {
@@ -328,7 +348,7 @@ const whenSaid = (d) => (!d ? 'no date yet' : d.length === 4 ? `any time in ${d}
 function reviewSheet(day, mode, text) {
   const n = nowT(), min = day === n.day ? n.min : 1439, live = budget(), old = dayDoc(day)[mode === 'close' ? 'checkin' : 'start'] || {};
   const got = readUpdate(text, { day, min, mode, names: settings().names, blocks: plan(day).blocks, did: didOn(dayDoc(day)), blocksOn: (d) => plan(d).blocks, tasks: openTasks(), bills: live.bills, owed: live.owed, funds: HAVE(S.get('funds', { items: [] }).items), limits: live.limits, milestones: HAVE(S.get('milestones', { items: [] }).items), projects: HAVE(S.get('projects', { items: [] }).items) });
-  const cur = (x) => money(x.amount, x.cur), what = { skip: () => 'Didn’t do', done: () => 'Done', did: () => 'What you did', add: () => 'Add to today', keep: () => 'Already there', stop: () => 'Finished', finish: () => 'Check off your task list', project: () => 'Mark finished in what we’re working on', bill: (x) => `Mark paid for ${monthName(payState(live.bills.find((b) => b.id === x.id)?.paid, monthOf(day)).next, { month: 'long' })}${x.amount ? `, really cost ${money(x.amount, live.bills.find((b) => b.id === x.id)?.cur)}` : ''}`, save: (x) => `Add ${cur(x)} to what you saved`, money: (x) => (x.kind === 'compound' ? 'Log on the compound account' : `Log ${cur(x)}, ${KINDS.find(([k]) => k === x.kind)[1].toLowerCase()}`), bro: (x) => `${x.on ? 'Works' : 'Off'} ${nearDay(x.date)}`, pickup: (x) => `${cap(nearDay(x.date))} at ${clock(x.s)}`, wake: (x) => `Alarm ${nearDay(x.date)} at ${clock(x.s)}`, redate: (x) => `Move the date to ${whenSaid(x.date)}`, off: (x) => `Skip it ${nearDay(x.date)}`,
+  const cur = (x) => money(x.amount, x.cur), what = { time: timeWord(), skip: () => 'Didn’t do', done: () => 'Done', did: () => 'What you did', add: () => 'Add to today', keep: () => 'Already there', stop: () => 'Finished', finish: () => 'Check off your task list', project: () => 'Mark finished in what we’re working on', bill: (x) => `Mark paid for ${monthName(payState(live.bills.find((b) => b.id === x.id)?.paid, monthOf(day)).next, { month: 'long' })}${x.amount ? `, really cost ${money(x.amount, live.bills.find((b) => b.id === x.id)?.cur)}` : ''}`, save: (x) => `Add ${cur(x)} to what you saved`, money: (x) => (x.kind === 'compound' ? 'Log on the compound account' : `Log ${cur(x)}, ${KINDS.find(([k]) => k === x.kind)[1].toLowerCase()}`), bro: (x) => `${x.on ? 'Works' : 'Off'} ${nearDay(x.date)}`, pickup: (x) => `${cap(nearDay(x.date))} at ${clock(x.s)}`, wake: (x) => `Alarm ${nearDay(x.date)} at ${clock(x.s)}`, redate: (x) => `Move the date to ${whenSaid(x.date)}`, off: (x) => `Skip it ${nearDay(x.date)}`,
     task: (x) => (x.week ? 'Task, any day this week' : `Task, ${whenSaid(x.date)}`), plan: (x) => `In the plan ${nearDay(x.date)}, ${clock(x.s)}`, date: (x) => `Dates coming up, ${whenSaid(x.date)}`, goal: (x) => `What we’re working on, ${whenSaid(x.date)}`, note: () => 'Kept as a note on this day' };
   /* Talk that is not a job is shown, folded and unchecked, so he can still file it. */
   const items = [...got.items.filter((x) => x.type !== 'keep'), ...got.talk.map((t) => ({ type: 'note', title: t, talk: true }))], known = got.items.filter((x) => x.type === 'keep' && x.note), soon = mode === 'close' ? P.addDays(day, 1) : day;
@@ -336,6 +356,7 @@ function reviewSheet(day, mode, text) {
     const line = h('span', { cls: 'soft', style: 'display:block' }), name = h('strong', {}, x.title), tell = (y) => { line.textContent = [what[y.type](y), y.back ? 'Yesterday' : '', y.note, y.guess && 'The time is a guess, fix it here'].filter(Boolean).join('. '); if (x.talk && !line.closest('.chg')?.querySelector('input').checked) line.textContent = 'Not saved. Check it to keep it'; };
     tell(x);
     const body = [h('label', { cls: 'row' }, h('input', { type: 'checkbox', name: `on-${i}`, checked: !x.talk }), h('span', { cls: 'grow' }, name, line))];
+    if (x.type === 'time') body.push(field(TIME_ASK[x.how], `s-${i}`, P.toHM(x.s), { type: 'time', required: true }));
     if (x.type === 'did' || x.type === 'add') body.push(h('div', { cls: 'two' }, field('Starts', `s-${i}`, P.toHM(x.s), { type: 'time', required: true }), field(x.type === 'did' ? 'Ended, blank if still going' : 'Ends', `e-${i}`, x.e == null ? '' : P.toHM(x.e), { type: 'time', required: x.type === 'add' })));
     if (WHERE.some(([k]) => k === x.type)) {
       const time = h('div', { cls: 'two' }, field('Starts', `s-${i}`, P.toHM(x.s ?? 720), { type: 'time' }), field('Ends', `e-${i}`, P.toHM(x.e ?? 750), { type: 'time' })), at = field(x.date && x.date.length < 10 ? `Exact day, or leave blank for ${whenSaid(x.date)}` : 'Day', `day-${i}`, x.date?.length === 10 ? x.date : '', { type: 'date' });
@@ -359,6 +380,7 @@ function reviewSheet(day, mode, text) {
         if (!v[`on-${i}`] || x.type === 'keep') return null;
         if (v[`type-${i}`]) return moved(x, i, v, soon);
         if (!v[`s-${i}`]) return x;
+        if (x.type === 'time') return timed(x, i, v);
         const s = P.toMin(v[`s-${i}`]), e = v[`e-${i}`] ? P.toMin(v[`e-${i}`]) : null; return { ...x, s, e: e == null ? null : e <= s ? e + 1440 : e };
       }).filter(Boolean);
       applyUpdate(day, mode, picked, { text, why: v.why || '', energy: Number(v.energy), win: v.win?.trim(), miss: v.miss?.trim(), focus: v.focus?.trim() });
@@ -379,7 +401,7 @@ function applyUpdate(day, mode, items, { text, why, energy, win, miss, focus }) 
   /* Days that change type (his brother working or not) go first, so plans land in the right one. */
   for (const x of items.filter((y) => y.type === 'bro')) dayField(x.date, 'bro', x.on);
   /* Closing out after midnight: "add to today" means the day that just began. */
-  const past = day < n.day, own = items.filter((x) => ['skip', 'done', 'did', 'stop'].includes(x.type) || (x.type === 'add' && !past));
+  const past = day < n.day, own = items.filter((x) => ['time', 'skip', 'done', 'did', 'stop'].includes(x.type) || (x.type === 'add' && !past));
   if (own.length) { applyChange(day, own, { text, why }); const back = lastChange.undo; undo.push(() => back(true)); }
   for (const x of items) {
     if (x.type === 'task') { if (!openTasks().some((t) => t.title.toLowerCase() === x.title.toLowerCase())) put('taskNotes', NO_NOTES, 'mine', { id: uid(), title: x.title, due_date: x.date, status: 'pending', day: n.day, ...(x.week && { week: true }) }); }
@@ -490,16 +512,16 @@ function today() {
   const sleep = P.sleepBefore(p, plan(P.addDays(day, 1)));
   const did = didOn(doc), byDid = (b) => b.st?.by && did.find((x) => x.id === b.st.by);
   const didRow = (x) => { const going = x.e == null && isToday; return h('li', { cls: `done did ${going ? 'is-now' : ''}`, c: x.kind }, h('time', {}, clock(x.s).replace(' ', '\u00a0')), h('span', { cls: 'tick', 'aria-hidden': 'true' }, h('span', { cls: 'dot' })), h('button', { type: 'button', onclick: () => didSheet(day, x) }, h('strong', {}, x.title), h('span', { cls: 'tag num' }, x.e == null ? 'What you did · Still going' : `What you did · ${didTime(x)} · ${span(x.e - x.s)}${x.note ? ` · ${x.note}` : ''}`))); };
-  const rows = [...p.blocks.filter((b) => !(b.st?.s === 'done' && byDid(b))).map((b) => [b.start, b]), ...did.map((x) => [x.s, x, true])].sort((a, b) => a[0] - b[0]);
+  const rows = [...p.blocks.filter((b) => !(b.st?.s === 'done' && byDid(b))).map((b) => [beganAt(b) ?? b.start, b]), ...did.map((x) => [x.s, x, true])].sort((a, b) => a[0] - b[0]);
   const line = h('ol', { cls: 'day' }, rows.map(([, b, real]) => {
     if (real) return didRow(b);
     const s = b.st && b.st.s, live = isToday && b.start <= n.min && n.min < b.end && s !== 'done' && s !== 'skip';
-    const missed = !s && b.end <= min;
+    const missed = !s && b.end <= min, from = beganAt(b), to = s === 'done' && b.id !== 'wake' && from != null && b.st.at > from ? b.st.at : null;
     const word = { done: `Done${b.st && b.st.at != null ? ' at ' + clock(b.st.at) : ''}`, skip: byDid(b) ? `Skipped, ${byDid(b).title}` : 'Skipped', start: b.end <= min ? 'Started. Tap the circle if you finished' : 'In progress', snooze: 'Snoozed' }[s] || (missed ? 'No check-in' : live ? 'Now' : '');
-    const extra = [b.st?.note, b.goal && `goal ${money(b.goal)}`, b.kind === 'sleep' && sleep && b.id === 'bed' && !f.night && `${span(sleep)} until the alarm`, b.optional && !b.ask && 'optional'].filter(Boolean).join(', ');
+    const extra = [from != null && Math.abs(from - b.start) >= 5 && `planned ${clock(b.start)}`, b.st?.note, b.goal && `goal ${money(b.goal)}`, b.kind === 'sleep' && sleep && b.id === 'bed' && !f.night && `${span(sleep)} until the alarm`, b.optional && !b.ask && 'optional'].filter(Boolean).join(', ');
     return h('li', { cls: `${s === 'done' ? 'done' : s === 'skip' ? 'skip' : s === 'start' ? 'begun' : missed ? 'missed' : ''} ${live ? 'is-now' : ''}`, c: b.kind },
-      h('time', {}, clock(b.start).replace(' ', ' ')), h('button', { cls: 'tick', type: 'button', disabled: day > n.day, 'aria-pressed': String(s === 'done'), 'aria-label': `${b.title}, done`, onclick: () => tickBlock(day, b) }, h('span', { cls: 'dot', 'aria-hidden': 'true' })),
-      h('button', { type: 'button', onclick: () => (b.ask ? answer(day, b) : blockSheet(day, b, f.type)) }, h('strong', {}, b.title), h('span', { cls: 'tag num' }, [span(b.end - b.start), extra, word].filter(Boolean).join(' · '))));
+      h('time', {}, clock(from ?? b.start).replace(' ', ' ')), h('button', { cls: 'tick', type: 'button', disabled: day > n.day, 'aria-pressed': String(s === 'done'), 'aria-label': `${b.title}, done`, onclick: () => tickBlock(day, b) }, h('span', { cls: 'dot', 'aria-hidden': 'true' })),
+      h('button', { type: 'button', onclick: () => (b.ask ? answer(day, b) : blockSheet(day, b, f.type)) }, h('strong', {}, b.title), h('span', { cls: 'tag num' }, [to != null ? span(to - from) : b.id === 'wake' && from != null ? null : span(Math.max(5, b.end - (from != null && from < b.end ? from : b.start))), extra, word].filter(Boolean).join(' · '))));
   }));
 
   /* Up past midnight: yesterday is the day to close. */
@@ -523,7 +545,7 @@ function nowCard(day, { block: b, when }, min) {
   const long = len >= 45 && b.kind !== 'sleep';
   const next = when === 'next', far = next && b.start - min > 30;
   return h('section', { cls: 'now', c: b.kind },
-    h('p', { cls: 'soft num' }, next ? `Next, in ${span(b.start - min)}` : `${clock(b.start)} to ${clock(b.end)}, ${span(b.end - min)} left`),
+    h('p', { cls: 'soft num' }, next ? `Next, in ${span(b.start - min)}` : `${clock(beganAt(b) ?? b.start)} to ${clock(b.end)}, ${span(b.end - min)} left`),
     h('p', { cls: 'big' }, b.title),
     (b.note || b.say) && h('p', { cls: 'soft' }, b.note || b.say),
     !next && h('div', { cls: 'left', 'aria-hidden': 'true' }, h('i', { w: ((min - b.start) / len) * 100 })),
