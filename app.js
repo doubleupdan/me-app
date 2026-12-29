@@ -3,7 +3,7 @@ import * as S from './store.js';
 import * as A from './alarm.js';
 import * as B from './bank.js';
 import { didOn, readDay, record, settle, stopOpen, unsettle } from './did.js';
-import { billTimes, byDate, loanTaken, payState, tidy } from './tasks.js';
+import { billTimes, byDate, loanTaken, payState, tidy, slices } from './tasks.js';
 
 /* ---------- small helpers ---------- */
 const $ = (id) => document.getElementById(id);
@@ -453,13 +453,30 @@ function limitRow(x, spentIn) {
 }
 const keptIn = (x, wk, spentIn) => { const s = spentIn(x, wk); return Math.max(0, weekly(x) - (x.cur === 'PHP' ? s * rate() : s)); };
 const sum = (l, f = (x) => x.amount || 0) => l.reduce((n, x) => n + f(x), 0);
+/* ---------- pie charts ---------- */
+const svg = (tag, props, ...kids) => { const el = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); el.append(...kids); return el; };
+/* The list beside it carries every name and amount, so color is never the only clue. Point at or tap a part to pick it out. */
+function pie(title, note, list) {
+  const parts = slices(list.map((x, i) => ({ color: `p${i + 1}`, ...x }))); if (!parts.length) return null;
+  const xy = (t) => `${(100 * Math.sin(t * 2 * Math.PI)).toFixed(2)} ${(-100 * Math.cos(t * 2 * Math.PI)).toFixed(2)}`, pct = (x) => (x.share < 0.01 ? 'under 1%' : `${Math.round(x.share * 100)}%`);
+  const shapes = parts.map((x) => { const el = x.share > 0.9999 ? svg('circle', { r: 100 }) : svg('path', { d: `M0 0L${xy(x.from)}A100 100 0 ${x.share > 0.5 ? 1 : 0} 1 ${xy(x.from + x.share)}Z` }); el.style.setProperty('--c', `var(--${x.color})`); return el; });
+  const rows = parts.map((x) => h('button', { type: 'button', c: x.color, 'aria-pressed': 'false' }, h('i', { 'aria-hidden': 'true' }), h('span', {}, x.name), h('span', { cls: 'num' }, money(Math.round(x.value))), h('span', { cls: 'num soft' }, pct(x))));
+  let held = -1;
+  const show = (n) => { box.classList.toggle('picked', n >= 0); [shapes, rows].forEach((l) => l.forEach((el, i) => el.classList.toggle('on', i === n))); };
+  const hold = (n) => { held = held === n ? -1 : n; rows.forEach((r, i) => r.setAttribute('aria-pressed', String(i === held))); show(held); };
+  const box = h('section', { cls: 'pie' }, h('h2', {}, title), h('p', { cls: 'soft' }, note), svg('svg', { viewBox: '-103 -103 206 206', role: 'img', 'aria-label': `${title}: ${parts.map((x) => `${x.name} ${pct(x)}`).join(', ')}` }, ...shapes), h('div', { cls: 'key' }, rows));
+  [shapes, rows].forEach((l) => l.forEach((el, i) => { el.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') show(i); }); el.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') show(held); }); el.addEventListener('click', () => hold(i)); }));
+  return box;
+}
 /* ---------- Debt ---------- */
+const OWE_PIE = [['card', 'Credit cards'], ['loan', 'Loans'], ['other', 'Everything else'], ['collection', 'Collections'], ['closed', 'Old closed accounts']];
 function debtView() {
   const b = budget(), owed = sum(b.owed, oweUsd), paid = sum(b.owed, (x) => usd(Math.min(x.paid || 0, x.amount || 0), x.cur, rate())), go = trip(), loans = sum(b.owed, (x) => (oweLeft(x) ? usd(Math.min(x.monthly || 0, oweLeft(x)), x.cur, rate()) : 0)), blank = b.owed.filter((x) => !x.amount).length;
-  const groups = [['card', 'Credit cards'], ['loan', 'Loans'], ['other', 'Everything else'], ['collection', 'Collections'], ['closed', 'Old closed accounts']].map(([k, name]) => [k, name, b.owed.filter((x) => (x.kind || 'other') === k)]).filter(([, , l]) => l.length);
-  return h('div', { cls: 'split' }, h('section', { cls: 'now', c: 'sun' }, h('p', { cls: 'soft' }, 'What you owe right now'), h('p', { cls: 'big num' }, money(Math.round(owed))), h('div', { cls: 'left' }, h('i', { w: owed + paid ? (paid / (owed + paid)) * 100 : 0 })),
+  const groups = OWE_PIE.map(([k, name]) => [k, name, b.owed.filter((x) => (x.kind || 'other') === k)]).filter(([, , l]) => l.length);
+  return h('div', { cls: 'split' }, h('div', { cls: 'cols' }, h('section', { cls: 'now', c: 'sun' }, h('p', { cls: 'soft' }, 'What you owe right now'), h('p', { cls: 'big num' }, money(Math.round(owed))), h('div', { cls: 'left' }, h('i', { w: owed + paid ? (paid / (owed + paid)) * 100 : 0 })),
     h('p', { cls: 'soft num' }, `${money(Math.round(paid))} paid off so far.${loans ? ` Loan payments take ${money(Math.round(loans))} a month.` : ''}${blank ? ` ${blank} still ${blank > 1 ? 'need' : 'needs'} an amount.` : ''}`),
     h('p', { cls: 'soft num' }, `With the ${money(Math.round(go.left))} to save before ${dateText(go.f.deadline, { month: 'long', day: 'numeric' })}, ${owed - go.owed >= 1 ? `and the ${money(Math.round(go.owed))} to pay by then, it comes` : 'both come'} to ${money(Math.round(go.owed + go.left))}.${owed - go.owed >= 1 ? ` The other ${money(Math.round(owed - go.owed))} is collections and old accounts, with no date set.` : ''}`)),
+    pie('Where your debt is', 'What is left to pay, in dollars.', OWE_PIE.map(([k, name], i) => ({ name, color: `p${i + 1}`, value: sum(b.owed.filter((x) => (x.kind || 'other') === k), oweUsd) })))),
   h('div', { cls: 'cols' }, h('div', { cls: 'row' }, h('h2', { cls: 'grow' }, 'What you owe'), h('button', { cls: 'btn', type: 'button', onclick: () => oweSheet() }, 'Add')),
     groups.length ? groups.map(([k, name, l]) => fold('owe-' + k, `${name}, ${money(Math.round(sum(l, oweUsd)))}`, h('div', { cls: 'list' }, l.map(oweRow)))) : h('p', { cls: 'soft' }, 'Debts and one-time things to pay. Task notes can land here too.')));
 }
@@ -475,6 +492,7 @@ function budgetView() {
     h('section', { cls: 'now', c: 'sun' }, h('p', { cls: 'soft' }, `${dateText(day, { month: 'long' })}, after gas, spending and every bill`), h('p', { cls: 'big num' }, `${money(Math.round(made - gas - spent - taken - loans))} left`),
       h('p', { cls: 'soft num' }, `Made ${money(made)}. Gas ${money(gas)}, spending ${money(spent)}, bills and loans ${money(Math.round(taken + loans))}${unpaid ? ` with ${money(Math.round(unpaid))} still to pay` : ''}. ${live ? 'This comes from your bank, so what you log by hand is not added.' : 'Trading is left out.'}`)),
     plan > 0 && h('p', { cls: 'soft num' }, `Bills, loans and weekly spending come to about ${money(Math.round(plan))} a month, with pesos counted at ₱${rate()} to $1.${kept >= 1 ? ` You kept ${money(Math.round(kept))} of it this month by spending less.` : ''}`),
+    pie('Where your month goes', 'Your planned bills, loans and weekly spending for a month, in dollars.', [...b.bills.map((x) => ({ name: x.title, value: inUsd(x) })), { name: 'Loan payments', value: loans }, ...b.limits.map((x) => ({ name: x.title, value: (usd(weekly(x), x.cur, rate()) * 52) / 12 }))].sort((x, y) => y.value - x.value).map((x, i) => ({ ...x, color: `p${Math.min(i + 1, 6)}` }))),
     live && txPart(sorted, m),
     part('bills', bills ? `Monthly bills, ${money(Math.round(bills))}` : 'Monthly bills', billSheet, b.bills.map(billRow), 'Add rent, phone, insurance and the rest. Mii shows each one on Today when it is close.', loans > 0 && h('p', { cls: 'soft num' }, `Loan payments of ${money(Math.round(loans))} this month are under Debt.`)),
     b.later.length > 0 && fold('laterbills', `Future monthly bills, ${b.later.length}`, [h('div', { cls: 'list' }, b.later.map(laterRow)), h('p', { cls: 'soft' }, 'Not counted yet. Tap Start when you begin paying it.')])),
